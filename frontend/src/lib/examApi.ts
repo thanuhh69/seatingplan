@@ -176,3 +176,20 @@ export const updateExamRooms = (
 
 export const deleteExam = (examId: string) =>
   apiFetch<void>(`/exams/${examId}`, { method: 'DELETE' });
+
+export const generateSeatingPlan = (
+  examId: string,
+  body: { priority?: PriorityConfig } = {}
+) =>
+  apiFetch<{
+    plan: { id: string; version: number; status: string };
+    allocatedCount: number;
+    unseatedCount: number;
+    validation: {
+      valid: boolean;
+      checks: Array<{ id: number; name: string; passed: boolean; message: string }>;
+    };
+  }>(`/exams/${examId}/plans/generate`, {
+    method: 'POST',
+    body: JSON.stringify(body)
+  });

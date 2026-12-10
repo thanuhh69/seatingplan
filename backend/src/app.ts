@@ -13,6 +13,7 @@ import { detentionRoutes } from './routes/admin/detentions.js';
 import { classroomRoutes } from './routes/admin/classrooms.js';
 import { facultyRoutes } from './routes/admin/faculty.js';
 import { examRoutes } from './routes/exams.js';
+import { planGenerationRoutes } from './routes/plans.js';
 
 export function buildApp(): FastifyInstance {
   const env = getEnv();
@@ -80,6 +81,7 @@ export function buildApp(): FastifyInstance {
   app.register(classroomRoutes);
   app.register(facultyRoutes);
   app.register(examRoutes);
+  app.register(planGenerationRoutes);
 
   return app;
 }

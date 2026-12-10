@@ -14,6 +14,7 @@ import { useAuth } from '../../context/AuthContext';
 import { fetchFaculty } from '../../lib/adminApi';
 import {
   fetchExamDetail,
+  generateSeatingPlan,
   updateExamRooms,
   type BenchDirection,
   type ColumnOrder,
@@ -79,6 +80,38 @@ export function ExamDetailPage() {
     onError: (err) => {
       setSaveMessage(null);
       setSaveError(err instanceof ApiError ? err.message : 'Failed to save rooms');
+    }
+  });
+
+  const generateMut = useMutation({
+    mutationFn: async () => {
+      const priority: PriorityConfig = {
+        floorOrder,
+        benchDirection,
+        columnOrder,
+        customRoomOrder: sortedPreviewRooms.map((r) => r.id)
+      };
+      await updateExamRooms(id!, {
+        rooms: sortedPreviewRooms.map((r) => ({
+          roomId: r.id,
+          invigilatorId: invigilatorMap[r.id] || null
+        })),
+        priority
+      });
+      return generateSeatingPlan(id!, { priority });
+    },
+    onSuccess: (res) => {
+      setSaveError(null);
+      setSaveMessage(
+        `Generated Version ${res.plan.version}: ${res.allocatedCount} student(s) seated${
+          res.validation.valid ? ' (all 6 validations passed).' : ' (validation warnings found).'
+        }`
+      );
+      void queryClient.invalidateQueries({ queryKey: ['exam-detail', id] });
+    },
+    onError: (err) => {
+      setSaveMessage(null);
+      setSaveError(err instanceof ApiError ? err.message : 'Failed to generate seating plan');
     }
   });
 
@@ -504,15 +537,16 @@ export function ExamDetailPage() {
 
             <button
               type="button"
-              disabled={!canGenerateLive}
+              disabled={!canGenerateLive || generateMut.isPending}
+              onClick={() => generateMut.mutate()}
               title={
                 canGenerateLive
-                  ? 'Seating engine activates in Phase 4'
+                  ? 'Generate a new versioned seating plan'
                   : 'Resolve capacity shortage or room conflicts first'
               }
               className="rounded-lg bg-indigo-600 px-5 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed"
             >
-              Generate Seating Plan
+              {generateMut.isPending ? 'Generating...' : 'Generate Seating Plan'}
             </button>
           </div>
         )}
