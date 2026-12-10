@@ -471,39 +471,51 @@ export function PlanLayoutPage() {
 
       {/* Main Grid + Details Panel */}
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-6 items-start">
-        {/* Bench Grid (2/3 width) */}
+        {/* Movie-Ticket-Booking Style Bench & Seat Map (2/3 width) */}
         <section className="xl:col-span-2 bg-white rounded-xl border border-slate-200 p-5 shadow-sm overflow-x-auto">
           {layoutQuery.isLoading || !layout ? (
             <div className="py-12 text-center text-sm text-slate-500">Loading room benches...</div>
           ) : (
-            <div className="space-y-4">
-              <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+            <div className="space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
                 <div>
-                  <h2 className="font-bold text-slate-900">
-                    {layout.room.name} — {layout.room.building}, Floor {layout.room.floor}
+                  <h2 className="font-bold text-slate-900 text-lg">
+                    Room {layout.room.name} — {layout.room.building}, Floor {layout.room.floor}
                   </h2>
                   <p className="text-xs text-slate-500">
                     {layout.room.type === 'DRAWING_HALL' ? 'Drawing Hall' : 'Normal Classroom'} ·{' '}
-                    Effective {layout.room.effectivePerBench} student(s)/bench · Invigilator:{' '}
+                    {layout.columns.length} Columns ·{' '}
+                    Max {Math.max(...layout.columns.map((c) => c.benchCount))} Rows ·{' '}
+                    {layout.room.effectivePerBench} seat(s)/bench · Invigilator:{' '}
                     {layout.room.invigilatorName ?? 'Unassigned'}
                   </p>
                 </div>
-                <span className="text-xs font-semibold px-2.5 py-1 rounded bg-slate-100 text-slate-700">
-                  FRONT / BOARD
+                <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-slate-100 text-slate-700">
+                  Click any bench to inspect or edit seats
                 </span>
               </div>
 
+              {/* Cinema / Exam Hall Front Screen Bar */}
+              <div className="max-w-lg mx-auto text-center">
+                <div className="h-2.5 rounded-t-full bg-slate-800 mx-4" />
+                <div className="rounded-b-xl bg-slate-100 border border-t-0 border-slate-300 py-1 text-[11px] font-bold tracking-widest uppercase text-slate-700">
+                  Blackboard / Invigilator Desk (Front)
+                </div>
+              </div>
+
+              {/* Aisle-Separated Bench Columns with Individual Movie-Ticket Seat Slots */}
               <div
-                className="grid gap-4"
+                className="grid gap-5"
                 style={{
-                  gridTemplateColumns: `repeat(${layout.columns.length}, minmax(150px, 1fr))`
+                  gridTemplateColumns: `repeat(${layout.columns.length}, minmax(200px, 1fr))`
                 }}
               >
                 {layout.columns.map((col) => (
-                  <div key={col.columnNo} className="space-y-2">
-                    <div className="text-center text-xs font-semibold text-slate-500 uppercase bg-slate-50 py-1 rounded border border-slate-200">
-                      Column {col.columnNo} ({col.benchCount})
+                  <div key={col.columnNo} className="space-y-2.5">
+                    <div className="text-center text-xs font-bold text-slate-700 uppercase bg-slate-100 py-1.5 rounded-lg border border-slate-200">
+                      Column {col.columnNo} · {col.benchCount} Rows
                     </div>
+
                     {col.benches.map((bench) => {
                       const isSelected =
                         selectedBenchCoord?.columnNo === bench.columnNo &&
@@ -513,11 +525,17 @@ export function PlanLayoutPage() {
                         highlightCoord?.columnNo === bench.columnNo &&
                         highlightCoord?.benchNo === bench.benchNo;
 
+                      const slotCount = Math.max(
+                        1,
+                        bench.blocked ? layout.room.effectivePerBench : bench.capacity
+                      );
+                      const studentBySeat = new Map(bench.students.map((s) => [s.seatNo, s]));
+
                       // STRICTLY TWO COLOURS: GREEN (allocated) or RED (not allocated / blocked)
-                      const colorClasses =
+                      const benchFrameClasses =
                         bench.color === 'GREEN'
-                          ? 'bg-emerald-100 border-emerald-500 text-emerald-950 hover:bg-emerald-200/80'
-                          : 'bg-red-100 border-red-400 text-red-950 hover:bg-red-200/80';
+                          ? 'bg-emerald-50/70 border-emerald-500 hover:bg-emerald-100/70'
+                          : 'bg-red-50/70 border-red-400 hover:bg-red-100/70';
 
                       return (
                         <button
@@ -530,7 +548,7 @@ export function PlanLayoutPage() {
                             });
                             setActionError(null);
                           }}
-                          className={`w-full text-left rounded-lg border-2 p-2.5 transition-all ${colorClasses} ${
+                          className={`w-full text-left rounded-xl border-2 p-2 transition-all ${benchFrameClasses} ${
                             isHighlighted
                               ? 'ring-4 ring-slate-900 ring-offset-1'
                               : isSelected
@@ -538,26 +556,56 @@ export function PlanLayoutPage() {
                               : ''
                           }`}
                         >
-                          <div className="flex items-center justify-between text-[11px] font-bold opacity-80 mb-1">
-                            <span>B{bench.benchNo}</span>
+                          <div className="flex items-center justify-between text-[11px] font-bold text-slate-700 mb-1.5 px-0.5">
+                            <span>Row {bench.benchNo} (Bench {bench.benchNo})</span>
                             <span>
                               {bench.students.length}/{bench.capacity}
                             </span>
                           </div>
-                          {bench.students.length > 0 ? (
-                            <div className="space-y-0.5">
-                              {bench.students.map((st) => (
+
+                          {/* Individual Side-by-Side Movie-Style Seat Slots */}
+                          <div
+                            className="grid gap-1.5"
+                            style={{
+                              gridTemplateColumns: `repeat(${slotCount}, minmax(0, 1fr))`
+                            }}
+                          >
+                            {Array.from({ length: slotCount }, (_, idx) => {
+                              const seatNo = idx + 1;
+                              const occupant = studentBySeat.get(seatNo);
+                              const seatOccupied = Boolean(occupant);
+
+                              return (
                                 <div
-                                  key={st.allocationId}
-                                  className="font-mono text-xs font-semibold truncate"
+                                  key={seatNo}
+                                  className={`rounded-lg border px-1.5 py-1.5 text-center transition-colors ${
+                                    seatOccupied
+                                      ? 'bg-emerald-500 border-emerald-700 text-white shadow-sm'
+                                      : 'bg-red-500 border-red-700 text-white/95'
+                                  }`}
                                 >
-                                  S{st.seatNo}: {st.regNo}
+                                  <div className="text-[9px] font-bold uppercase opacity-90 border-b border-white/25 pb-0.5 mb-0.5">
+                                    Seat {seatNo}
+                                  </div>
+                                  {occupant ? (
+                                    <>
+                                      <div className="font-mono text-[10px] font-extrabold leading-tight truncate">
+                                        {occupant.regNo}
+                                      </div>
+                                      <div className="text-[9px] opacity-90 truncate">
+                                        {occupant.branchCode}
+                                        {occupant.subjectCode ? `·${occupant.subjectCode}` : ''}
+                                      </div>
+                                    </>
+                                  ) : (
+                                    <div className="text-[10px] font-medium py-1 opacity-90">
+                                      Empty
+                                    </div>
+                                  )}
                                 </div>
-                              ))}
-                            </div>
-                          ) : (
-                            <div className="text-[11px] opacity-75 italic">Empty</div>
-                          )}
+                              );
+                            })}
+                          </div>
                         </button>
                       );
                     })}

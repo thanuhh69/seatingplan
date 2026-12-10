@@ -107,17 +107,17 @@ describe('Phase 9 Public Student Seat Lookup, Seat Slip PDF & Rate Limiting', ()
     });
     const v1Id = gen1.json().plan.id as string;
 
-    // Before publishing: lookup returns neutral message and 0 seats
+    // Before publishing: lookup must NOT include the unpublished draft exam
     const draftLookup = await app.inject({
       method: 'POST',
       url: '/api/public/student-lookup',
       payload: { regNo: '24CSE001', dob: eligibleDob }
     });
     expect(draftLookup.statusCode).toBe(200);
-    expect(draftLookup.json().seats).toHaveLength(0);
-    expect(draftLookup.json().noSeatMessage).toBe(
-      'No seat allocated for this exam. Please contact the Examination Cell.'
-    );
+    const draftSeatsForThisExam = (
+      draftLookup.json().seats as Array<{ exam: { id: string } }>
+    ).filter((s) => s.exam.id === examId);
+    expect(draftSeatsForThisExam).toHaveLength(0);
 
     // Approve & Publish v1, then generate/approve/publish v2 (so Updated badge becomes true!)
     await app.inject({
@@ -153,7 +153,7 @@ describe('Phase 9 Public Student Seat Lookup, Seat Slip PDF & Rate Limiting', ()
       payload: { confirmed: true }
     });
 
-    // Eligible student lookup returns latest published v2 seat with isUpdated=true
+    // Eligible student lookup returns latest published v2 seat with isUpdated=true for this exam
     const liveLookup = await app.inject({
       method: 'POST',
       url: '/api/public/student-lookup',
@@ -161,8 +161,10 @@ describe('Phase 9 Public Student Seat Lookup, Seat Slip PDF & Rate Limiting', ()
     });
     expect(liveLookup.statusCode).toBe(200);
     const body = liveLookup.json();
-    expect(body.seats).toHaveLength(1);
-    expect(body.seats[0]).toMatchObject({
+    const seatForThisExam = (body.seats as Array<{ exam: { id: string } }>).find(
+      (s) => s.exam.id === examId
+    );
+    expect(seatForThisExam).toMatchObject({
       planId: v2Id,
       planVersion: 2,
       isUpdated: true,

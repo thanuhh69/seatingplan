@@ -27,6 +27,7 @@ export function ClassroomsPage() {
   const [floor, setFloor] = useState(0);
   const [type, setType] = useState<'NORMAL' | 'DRAWING_HALL'>('NORMAL');
   const [benchesPerColumn, setBenchesPerColumn] = useState<number[]>([6, 5, 7]);
+  const [defaultRows, setDefaultRows] = useState<number>(6);
   const [studentsPerBench, setStudentsPerBench] = useState<number>(2);
   const [isAvailable, setIsAvailable] = useState(true);
   const [notes, setNotes] = useState('');
@@ -72,8 +73,14 @@ export function ClassroomsPage() {
     setBenchesPerColumn((prev) => {
       if (clamped === prev.length) return prev;
       if (clamped < prev.length) return prev.slice(0, clamped);
-      return [...prev, ...Array(clamped - prev.length).fill(6)];
+      return [...prev, ...Array(clamped - prev.length).fill(defaultRows)];
     });
+  }
+
+  function applyRowsToAllColumns(rows: number) {
+    const clamped = Math.max(1, Math.min(50, rows));
+    setDefaultRows(clamped);
+    setBenchesPerColumn((prev) => prev.map(() => clamped));
   }
 
   const createMut = useMutation({
@@ -240,22 +247,40 @@ export function ClassroomsPage() {
             </div>
           </div>
 
-          {/* Independent column bench configuration */}
-          <div className="rounded-lg bg-slate-50 border border-slate-200 p-4 space-y-3">
+          {/* Independent column & row (benches per column) configuration */}
+          <div className="rounded-lg bg-slate-50 border border-slate-200 p-4 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <label className="text-xs font-semibold text-slate-700">Number of Columns:</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={20}
-                  value={benchesPerColumn.length}
-                  onChange={(e) => handleNumColumnsChange(Number(e.target.value))}
-                  className="w-20 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm"
-                />
+              <div className="flex flex-wrap items-center gap-4">
+                <div className="flex items-center gap-2">
+                  <label className="text-xs font-semibold text-slate-700">Number of Columns:</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={20}
+                    value={benchesPerColumn.length}
+                    onChange={(e) => handleNumColumnsChange(Number(e.target.value))}
+                    className="w-20 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm"
+                  />
+                </div>
+                <div className="flex items-center gap-2">
+                  <label className="text-xs font-semibold text-slate-700">
+                    Number of Rows (per column):
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={50}
+                    value={defaultRows}
+                    onChange={(e) => applyRowsToAllColumns(Number(e.target.value))}
+                    className="w-20 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm"
+                  />
+                </div>
               </div>
 
               <div className="flex items-center gap-4 text-sm">
+                <span className="text-slate-600">
+                  Max Rows: <strong className="text-slate-900">{Math.max(...benchesPerColumn)}</strong>
+                </span>
                 <span className="text-slate-600">
                   Total Benches: <strong className="text-slate-900">{totalBenches}</strong>
                 </span>
@@ -266,28 +291,76 @@ export function ClassroomsPage() {
               </div>
             </div>
 
-            <div className="flex flex-wrap gap-3">
-              {benchesPerColumn.map((count, idx) => (
-                <div key={idx} className="bg-white border border-slate-200 rounded-lg p-2.5 w-24">
-                  <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                    Col {idx + 1}
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={50}
-                    required
-                    value={count}
-                    onChange={(e) => {
-                      const val = Math.max(1, Number(e.target.value));
-                      setBenchesPerColumn((prev) =>
-                        prev.map((c, i) => (i === idx ? val : c))
-                      );
-                    }}
-                    className="w-full rounded border border-slate-300 px-2 py-1 text-sm font-semibold text-center"
-                  />
-                </div>
-              ))}
+            <div>
+              <p className="text-xs text-slate-500 mb-2">
+                Adjust rows (benches) independently per column if columns have unequal lengths:
+              </p>
+              <div className="flex flex-wrap gap-3">
+                {benchesPerColumn.map((count, idx) => (
+                  <div key={idx} className="bg-white border border-slate-200 rounded-lg p-2.5 w-28">
+                    <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                      Col {idx + 1} Rows
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={50}
+                      required
+                      value={count}
+                      onChange={(e) => {
+                        const val = Math.max(1, Number(e.target.value));
+                        setBenchesPerColumn((prev) =>
+                          prev.map((c, i) => (i === idx ? val : c))
+                        );
+                      }}
+                      className="w-full rounded border border-slate-300 px-2 py-1 text-sm font-semibold text-center"
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Miniature Live Classroom Preview */}
+            <div className="rounded-lg bg-white border border-slate-200 p-3 overflow-x-auto">
+              <div className="text-center text-[10px] font-bold tracking-widest uppercase text-slate-500 border-b-2 border-slate-300 rounded-b-xl pb-1 mb-3 max-w-xs mx-auto">
+                Blackboard / Front of Hall
+              </div>
+              <div
+                className="grid gap-3 min-w-max"
+                style={{
+                  gridTemplateColumns: `repeat(${benchesPerColumn.length}, minmax(84px, 1fr))`
+                }}
+              >
+                {benchesPerColumn.map((rows, cIdx) => (
+                  <div key={cIdx} className="space-y-1">
+                    <div className="text-[10px] font-semibold text-center text-slate-500">
+                      Col {cIdx + 1} ({rows} rows)
+                    </div>
+                    {Array.from({ length: Math.min(rows, 10) }, (_, rIdx) => (
+                      <div
+                        key={rIdx}
+                        className="flex items-center justify-center gap-1 rounded border border-slate-200 bg-slate-50 px-1.5 py-1"
+                      >
+                        <span className="text-[9px] font-mono text-slate-400 mr-0.5">
+                          R{rIdx + 1}
+                        </span>
+                        {Array.from({ length: effectiveSpb }, (_, sIdx) => (
+                          <span
+                            key={sIdx}
+                            className="h-3 w-4 rounded-sm bg-indigo-200 border border-indigo-400 inline-block"
+                            title={`Col ${cIdx + 1}, Row ${rIdx + 1}, Seat ${sIdx + 1}`}
+                          />
+                        ))}
+                      </div>
+                    ))}
+                    {rows > 10 && (
+                      <div className="text-[10px] text-center text-slate-400">
+                        +{rows - 10} more rows
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
             </div>
           </div>
 
@@ -352,7 +425,7 @@ export function ClassroomsPage() {
                     <th className="px-4 py-3">Room</th>
                     <th className="px-4 py-3">Location</th>
                     <th className="px-4 py-3">Type</th>
-                    <th className="px-4 py-3">Columns (Benches)</th>
+                    <th className="px-4 py-3">Cols × Rows (Benches)</th>
                     <th className="px-4 py-3">Benches</th>
                     <th className="px-4 py-3">Capacity</th>
                     <th className="px-4 py-3">Status</th>
@@ -378,7 +451,8 @@ export function ClassroomsPage() {
                         </span>
                       </td>
                       <td className="px-4 py-3 font-mono text-xs text-slate-700">
-                        [{room.benchesPerColumn.join(', ')}] × {room.studentsPerBench}/bench
+                        {room.numColumns} cols · Rows [{room.benchesPerColumn.join(', ')}] ×{' '}
+                        {room.studentsPerBench}/bench
                       </td>
                       <td className="px-4 py-3 font-medium">{room.totalBenches}</td>
                       <td className="px-4 py-3 font-semibold text-indigo-700">{room.capacity}</td>

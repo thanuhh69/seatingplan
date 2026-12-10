@@ -1,7 +1,10 @@
-import { PrismaClient, ClassroomType, FacultyRole, UserRole } from '@prisma/client';
+import { PrismaClient, ClassroomType, FacultyRole, UserRole, Prisma } from '@prisma/client';
 import bcrypt from 'bcrypt';
 import '../src/config/env.js';
 import { calculateClassroomCapacity } from '../src/domain/capacity.js';
+import { generateSeatingInMemory } from '../src/domain/seatingEngine.js';
+import { validateSeatingPlan } from '../src/domain/seatingValidator.js';
+import { DEFAULT_PRIORITY_CONFIG } from '../src/domain/examRules.js';
 
 const prisma = new PrismaClient();
 
@@ -115,7 +118,7 @@ export async function seedDatabase(client: PrismaClient = prisma): Promise<{
     }
   });
 
-  await client.user.upsert({
+  const examCellUser = await client.user.upsert({
     where: { email: 'examcell@smartseat.edu' },
     update: { name: 'Examination Cell Controller', role: UserRole.EXAM_CELL, isActive: true },
     create: {
@@ -340,6 +343,210 @@ export async function seedDatabase(client: PrismaClient = prisma): Promise<{
         reason: 'Attendance shortage below 75%',
         active: true,
         createdById: adminUser.id
+      }))
+    });
+  }
+
+  // 9. Seed a ready-to-view Published Mixed-Year Demo Exam & Seating Plan (idempotent)
+  const demoExamName = 'B.Tech Mid-1 Examination (Live Demo)';
+  const existingDemoExam = await client.exam.findFirst({
+    where: { academicYearId: academicYear.id, name: demoExamName }
+  });
+
+  if (!existingDemoExam) {
+    const cseBranch = branchesByCode.get('CSE')!;
+    const eceBranch = branchesByCode.get('ECE')!;
+    const mechBranch = branchesByCode.get('MECH')!;
+
+    const cseY2Secs = [sectionsByKey.get('CSE:2:1')!, sectionsByKey.get('CSE:2:2')!];
+    const eceY3Secs = [sectionsByKey.get('ECE:3:1')!, sectionsByKey.get('ECE:3:2')!];
+    const mechY4Secs = [sectionsByKey.get('MECH:4:1')!, sectionsByKey.get('MECH:4:2')!];
+
+    const demoRooms = await client.classroom.findMany({
+      where: { name: { in: ['A-102', 'A-202', 'DH-01'] } },
+      orderBy: [{ floor: 'asc' }, { name: 'asc' }]
+    });
+    const invigilators = await client.faculty.findMany({
+      where: {
+        email: {
+          in: ['anjali.cse@smartseat.edu', 'meenakshi.ece@smartseat.edu', 'prakash.mech@smartseat.edu']
+        }
+      },
+      orderBy: { email: 'asc' }
+    });
+
+    const demoExam = await client.exam.create({
+      data: {
+        academicYearId: academicYear.id,
+        name: demoExamName,
+        type: 'MID1',
+        date: new Date('2026-10-15T00:00:00.000Z'),
+        session: 'FN',
+        startTime: '09:30',
+        endTime: '12:30',
+        subjectMode: 'DIFFERENT_SUBJECTS',
+        createdById: examCellUser.id,
+        groups: {
+          create: [
+            {
+              branchId: cseBranch.id,
+              yearOfStudy: 2,
+              subjectCode: 'CS201',
+              subjectName: 'Data Structures',
+              sections: { create: cseY2Secs.map((sectionId) => ({ sectionId })) }
+            },
+            {
+              branchId: eceBranch.id,
+              yearOfStudy: 3,
+              subjectCode: 'EC301',
+              subjectName: 'Digital Signal Processing',
+              sections: { create: eceY3Secs.map((sectionId) => ({ sectionId })) }
+            },
+            {
+              branchId: mechBranch.id,
+              yearOfStudy: 4,
+              subjectCode: 'ME401',
+              subjectName: 'CAD & Manufacturing',
+              sections: { create: mechY4Secs.map((sectionId) => ({ sectionId })) }
+            }
+          ]
+        },
+        rooms: {
+          create: demoRooms.map((r, idx) => ({
+            roomId: r.id,
+            priorityOrder: idx + 1,
+            invigilatorId: invigilators[idx]?.id ?? null
+          }))
+        }
+      },
+      include: {
+        groups: { include: { sections: true } },
+        rooms: {
+          include: { room: true, invigilator: true },
+          orderBy: { priorityOrder: 'asc' }
+        }
+      }
+    });
+
+    const allSecIds = demoExam.groups.flatMap((g) => g.sections.map((s) => s.sectionId));
+    const examStudents = await client.student.findMany({
+      where: { academicYearId: academicYear.id, sectionId: { in: allSecIds } },
+      orderBy: { regNo: 'asc' },
+      include: { detentions: { where: { active: true }, select: { id: true } } }
+    });
+
+    const secToGroup = new Map<string, { id: string; subjectCode: string }>();
+    for (const g of demoExam.groups) {
+      for (const s of g.sections) {
+        secToGroup.set(s.sectionId, { id: g.id, subjectCode: g.subjectCode });
+      }
+    }
+
+    const eligibleByGroup = new Map<
+      string,
+      Array<{ studentId: string; regNo: string; examGroupId: string; subjectCode: string }>
+    >();
+    const eligibleIds: string[] = [];
+    const detainedIds: string[] = [];
+
+    for (const st of examStudents) {
+      const grp = secToGroup.get(st.sectionId);
+      if (!grp) continue;
+      if (!st.isActive || st.detentions.length > 0) {
+        detainedIds.push(st.id);
+      } else {
+        eligibleIds.push(st.id);
+        const list = eligibleByGroup.get(grp.id) ?? [];
+        list.push({
+          studentId: st.id,
+          regNo: st.regNo,
+          examGroupId: grp.id,
+          subjectCode: grp.subjectCode
+        });
+        eligibleByGroup.set(grp.id, list);
+      }
+    }
+
+    const engineOut = generateSeatingInMemory({
+      subjectMode: 'DIFFERENT_SUBJECTS',
+      groups: demoExam.groups.map((g) => ({
+        groupId: g.id,
+        subjectCode: g.subjectCode,
+        students: eligibleByGroup.get(g.id) ?? []
+      })),
+      rooms: demoExam.rooms.map((er) => ({
+        roomId: er.room.id,
+        name: er.room.name,
+        building: er.room.building,
+        floor: er.room.floor,
+        type: er.room.type,
+        benchesPerColumn: er.room.benchesPerColumn,
+        studentsPerBench: er.room.studentsPerBench,
+        priorityOrder: er.priorityOrder
+      })),
+      priority: DEFAULT_PRIORITY_CONFIG
+    });
+
+    const validation = validateSeatingPlan({
+      subjectMode: 'DIFFERENT_SUBJECTS',
+      eligibleStudentIds: eligibleIds,
+      detainedStudentIds: detainedIds,
+      rooms: demoExam.rooms.map((er) => ({
+        roomId: er.room.id,
+        name: er.room.name,
+        type: er.room.type,
+        benchesPerColumn: er.room.benchesPerColumn,
+        studentsPerBench: er.room.studentsPerBench,
+        capacity: er.room.capacity
+      })),
+      blockedBenches: [],
+      roomConflicts: [],
+      allocations: engineOut.allocations
+    });
+
+    const roomSnapshot = demoExam.rooms.map((er) => ({
+      roomId: er.room.id,
+      name: er.room.name,
+      building: er.room.building,
+      floor: er.room.floor,
+      type: er.room.type,
+      numColumns: er.room.numColumns,
+      benchesPerColumn: er.room.benchesPerColumn,
+      studentsPerBench: er.room.studentsPerBench,
+      totalBenches: er.room.totalBenches,
+      capacity: er.room.capacity,
+      priorityOrder: er.priorityOrder,
+      invigilatorId: er.invigilatorId,
+      invigilatorName: er.invigilator?.name ?? null,
+      invigilatorEmail: er.invigilator?.email ?? null
+    }));
+
+    const now = new Date();
+    const publishedPlan = await client.seatingPlan.create({
+      data: {
+        examId: demoExam.id,
+        version: 1,
+        status: 'PUBLISHED',
+        createdById: examCellUser.id,
+        approvedById: examCellUser.id,
+        approvedAt: now,
+        publishedById: examCellUser.id,
+        publishedAt: now,
+        priorityJson: DEFAULT_PRIORITY_CONFIG as unknown as Prisma.InputJsonValue,
+        roomSnapshotJson: roomSnapshot as unknown as Prisma.InputJsonValue,
+        validationJson: validation as unknown as Prisma.InputJsonValue
+      }
+    });
+
+    await client.allocation.createMany({
+      data: engineOut.allocations.map((a) => ({
+        planId: publishedPlan.id,
+        studentId: a.studentId,
+        roomId: a.roomId,
+        examGroupId: a.examGroupId,
+        columnNo: a.columnNo,
+        benchNo: a.benchNo,
+        seatNo: a.seatNo
       }))
     });
   }

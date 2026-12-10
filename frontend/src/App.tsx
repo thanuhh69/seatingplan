@@ -13,6 +13,7 @@ import { DetentionsPage } from './pages/admin/DetentionsPage';
 import { ClassroomsPage } from './pages/admin/ClassroomsPage';
 import { FacultyPage } from './pages/admin/FacultyPage';
 import { ExamsListPage } from './pages/exams/ExamsListPage';
+import { SeatingPlansIndexPage } from './pages/exams/SeatingPlansIndexPage';
 import { CreateExamPage } from './pages/exams/CreateExamPage';
 import { ExamDetailPage } from './pages/exams/ExamDetailPage';
 import { PlanLayoutPage } from './pages/exams/PlanLayoutPage';
@@ -135,6 +136,14 @@ export function App() {
               element={
                 <ProtectedRoute allowedRoles={['ADMIN', 'EXAM_CELL']}>
                   <FacultyPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/seating-plans"
+              element={
+                <ProtectedRoute allowedRoles={['ADMIN', 'EXAM_CELL', 'FACULTY']}>
+                  <SeatingPlansIndexPage />
                 </ProtectedRoute>
               }
             />
