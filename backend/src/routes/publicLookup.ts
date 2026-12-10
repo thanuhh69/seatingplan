@@ -108,7 +108,8 @@ export async function publicLookupRoutes(app: FastifyInstance): Promise<void> {
                 date: true,
                 session: true,
                 startTime: true,
-                endTime: true
+                endTime: true,
+                subjectMode: true
               }
             }
           }
@@ -129,6 +130,13 @@ export async function publicLookupRoutes(app: FastifyInstance): Promise<void> {
     const seats = Array.from(latestByExam.values()).map((alloc) => {
       const snapshot = (alloc.plan.roomSnapshotJson as unknown as RoomSnapshotEntry[]) ?? [];
       const room = snapshot.find((r) => r.roomId === alloc.roomId);
+      const seatsPerBench = room
+        ? room.type === 'DRAWING_HALL'
+          ? 1
+          : alloc.plan.exam.subjectMode === 'SAME_SUBJECT'
+          ? Math.min(room.studentsPerBench, 2)
+          : Math.min(room.studentsPerBench, 3)
+        : 1;
 
       return {
         planId: alloc.plan.id,
@@ -152,7 +160,16 @@ export async function publicLookupRoutes(app: FastifyInstance): Promise<void> {
         room: room?.name ?? '—',
         column: alloc.columnNo,
         bench: alloc.benchNo,
-        seat: alloc.seatNo
+        seat: alloc.seatNo,
+        // Room geometry only — never exposes any other student's data
+        roomLayout: room
+          ? {
+              type: room.type,
+              numColumns: room.numColumns,
+              benchesPerColumn: room.benchesPerColumn,
+              seatsPerBench
+            }
+          : null
       };
     });
 

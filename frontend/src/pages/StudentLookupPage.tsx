@@ -31,6 +31,12 @@ interface LookupSeat {
   column: number;
   bench: number;
   seat: number;
+  roomLayout: {
+    type: 'NORMAL' | 'DRAWING_HALL';
+    numColumns: number;
+    benchesPerColumn: number[];
+    seatsPerBench: number;
+  } | null;
 }
 
 interface LookupResponse {
@@ -108,7 +114,7 @@ export function StudentLookupPage() {
 
   return (
     <div className="min-h-screen bg-slate-100 px-4 py-8 sm:py-12">
-      <div className="max-w-xl mx-auto space-y-6">
+      <div className="max-w-3xl mx-auto space-y-6">
         <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 sm:p-8">
           <div className="flex items-center gap-3 mb-6">
             <div className="h-11 w-11 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
@@ -256,6 +262,123 @@ export function StudentLookupPage() {
                       <p className="text-lg font-extrabold text-emerald-900">Seat {seat.seat}</p>
                     </div>
                   </div>
+
+                  {/* Full Classroom Map with ONLY this student's seat highlighted */}
+                  {seat.roomLayout && (
+                    <div className="px-5 pb-5 pt-2 border-t border-slate-100 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                          Classroom {seat.room} Seat Map ({seat.roomLayout.numColumns} Columns · Max{' '}
+                          {Math.max(...seat.roomLayout.benchesPerColumn)} Rows)
+                        </p>
+                        <div className="flex items-center gap-3 text-[11px] font-semibold">
+                          <span className="inline-flex items-center gap-1.5 text-emerald-700">
+                            <span className="h-3 w-3 rounded bg-emerald-500 ring-2 ring-emerald-700 inline-block" />
+                            Your Seat
+                          </span>
+                          <span className="inline-flex items-center gap-1.5 text-slate-500">
+                            <span className="h-3 w-3 rounded bg-slate-200 border border-slate-300 inline-block" />
+                            Other Seats
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 overflow-x-auto">
+                        {/* Front / Blackboard Bar */}
+                        <div className="max-w-sm mx-auto text-center mb-4">
+                          <div className="h-2 rounded-t-full bg-slate-800 mx-4" />
+                          <div className="rounded-b-lg bg-white border border-t-0 border-slate-300 py-1 text-[10px] font-bold tracking-widest uppercase text-slate-600">
+                            Blackboard / Front of Room
+                          </div>
+                        </div>
+
+                        <div
+                          className="grid gap-4 min-w-max"
+                          style={{
+                            gridTemplateColumns: `repeat(${seat.roomLayout.numColumns}, minmax(130px, 1fr))`
+                          }}
+                        >
+                          {seat.roomLayout.benchesPerColumn.map((rowCount, cIdx) => {
+                            const colNo = cIdx + 1;
+                            return (
+                              <div key={colNo} className="space-y-1.5">
+                                <div className="text-center text-[11px] font-bold text-slate-600 bg-white border border-slate-200 rounded py-1">
+                                  Col {colNo} ({rowCount} rows)
+                                </div>
+                                {Array.from({ length: rowCount }, (_, bIdx) => {
+                                  const benchNo = bIdx + 1;
+                                  const isMyBench =
+                                    colNo === seat.column && benchNo === seat.bench;
+                                  return (
+                                    <div
+                                      key={benchNo}
+                                      className={`rounded-lg border p-1.5 transition-all ${
+                                        isMyBench
+                                          ? 'bg-emerald-50 border-emerald-500 ring-2 ring-emerald-500/40'
+                                          : 'bg-white border-slate-200'
+                                      }`}
+                                    >
+                                      <div className="flex items-center justify-between text-[10px] font-semibold text-slate-500 mb-1 px-0.5">
+                                        <span>Row {benchNo}</span>
+                                        {isMyBench && (
+                                          <span className="text-[9px] font-bold uppercase text-emerald-700">
+                                            Your Bench
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div
+                                        className="grid gap-1"
+                                        style={{
+                                          gridTemplateColumns: `repeat(${seat.roomLayout!.seatsPerBench}, minmax(0, 1fr))`
+                                        }}
+                                      >
+                                        {Array.from(
+                                          { length: seat.roomLayout!.seatsPerBench },
+                                          (_, sIdx) => {
+                                            const seatNo = sIdx + 1;
+                                            const isMySeat =
+                                              isMyBench && seatNo === seat.seat;
+                                            return (
+                                              <div
+                                                key={seatNo}
+                                                className={`rounded px-1 py-1.5 text-center leading-tight ${
+                                                  isMySeat
+                                                    ? 'bg-emerald-600 text-white font-bold shadow-sm ring-2 ring-emerald-900'
+                                                    : 'bg-slate-100 border border-slate-200 text-slate-400 text-[10px]'
+                                                }`}
+                                                title={
+                                                  isMySeat
+                                                    ? `Your Seat: Col ${colNo}, Row ${benchNo}, Seat ${seatNo}`
+                                                    : `Col ${colNo}, Row ${benchNo}, Seat ${seatNo}`
+                                                }
+                                              >
+                                                {isMySeat ? (
+                                                  <>
+                                                    <div className="text-[9px] uppercase tracking-wide">
+                                                      YOU · S{seatNo}
+                                                    </div>
+                                                    <div className="font-mono text-[9px] truncate">
+                                                      {result.student.regNo}
+                                                    </div>
+                                                  </>
+                                                ) : (
+                                                  <span>S{seatNo}</span>
+                                                )}
+                                              </div>
+                                            );
+                                          }
+                                        )}
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
               ))
             )}

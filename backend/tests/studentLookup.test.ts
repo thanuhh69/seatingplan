@@ -171,8 +171,16 @@ describe('Phase 9 Public Student Seat Lookup, Seat Slip PDF & Rate Limiting', ()
       room: 'A-101',
       column: 1,
       bench: 1,
-      seat: 1
+      seat: 1,
+      roomLayout: {
+        type: 'NORMAL',
+        numColumns: 3,
+        benchesPerColumn: [6, 5, 7],
+        seatsPerBench: 2
+      }
     });
+    // Privacy check: lookup response must NEVER expose any other student's regNo
+    expect(JSON.stringify(body)).not.toContain('24CSE002');
 
     // Seat slip PDF downloads cleanly
     const slipRes = await app.inject({
