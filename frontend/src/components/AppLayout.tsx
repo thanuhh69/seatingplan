@@ -5,6 +5,7 @@ import {
   Calendar,
   CalendarDays,
   GraduationCap,
+  History,
   Layers,
   LayoutDashboard,
   LogOut,
@@ -36,7 +37,8 @@ const NAV_ITEMS: NavItem[] = [
   { to: '/admin/students', label: 'Students & CSV', icon: GraduationCap, roles: ['ADMIN', 'EXAM_CELL'] },
   { to: '/admin/detentions', label: 'Detained List', icon: ShieldAlert, roles: ['ADMIN', 'EXAM_CELL'] },
   { to: '/admin/classrooms', label: 'Classrooms', icon: Building2, roles: ['ADMIN', 'EXAM_CELL'] },
-  { to: '/admin/faculty', label: 'Faculty', icon: Users, roles: ['ADMIN', 'EXAM_CELL'] }
+  { to: '/admin/faculty', label: 'Faculty', icon: Users, roles: ['ADMIN', 'EXAM_CELL'] },
+  { to: '/audit-logs', label: 'Audit Log', icon: History, roles: ['ADMIN', 'EXAM_CELL'] }
 ];
 
 export function AppLayout({ children }: { children: React.ReactNode }) {

@@ -176,3 +176,50 @@ export const manualUnblockBench = (
     method: 'POST',
     body: JSON.stringify(body)
   });
+
+export const approvePlan = (planId: string) =>
+  apiFetch<{ plan: { id: string; status: string }; validation: ValidationReport }>(
+    `/plans/${planId}/approve`,
+    { method: 'POST', body: JSON.stringify({ confirmed: true }) }
+  );
+
+export const publishPlan = (planId: string) =>
+  apiFetch<{
+    plan: { id: string; status: string; version: number };
+    validation: ValidationReport;
+    replacesVersion: number | null;
+  }>(`/plans/${planId}/publish`, {
+    method: 'POST',
+    body: JSON.stringify({ confirmed: true })
+  });
+
+export interface AuditLogItem {
+  id: string;
+  actorRole: string | null;
+  action: string;
+  entityType: string;
+  entityId: string | null;
+  beforeSummary: Record<string, unknown> | null;
+  afterSummary: Record<string, unknown> | null;
+  ipAddress: string | null;
+  createdAt: string;
+  actorUser: { id: string; name: string; email: string; role: string } | null;
+}
+
+export const fetchAuditLogs = (params: {
+  page?: number;
+  pageSize?: number;
+  search?: string;
+  entityType?: string;
+} = {}) => {
+  const qs = new URLSearchParams();
+  if (params.page) qs.set('page', String(params.page));
+  if (params.pageSize) qs.set('pageSize', String(params.pageSize));
+  if (params.search) qs.set('search', params.search);
+  if (params.entityType) qs.set('entityType', params.entityType);
+  const str = qs.toString();
+  return apiFetch<{
+    items: AuditLogItem[];
+    pagination: { page: number; pageSize: number; total: number; totalPages: number };
+  }>(`/audit-logs${str ? `?${str}` : ''}`);
+};

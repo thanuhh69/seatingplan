@@ -16,6 +16,7 @@ import { ExamsListPage } from './pages/exams/ExamsListPage';
 import { CreateExamPage } from './pages/exams/CreateExamPage';
 import { ExamDetailPage } from './pages/exams/ExamDetailPage';
 import { PlanLayoutPage } from './pages/exams/PlanLayoutPage';
+import { AuditLogsPage } from './pages/AuditLogsPage';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -165,6 +166,14 @@ export function App() {
               element={
                 <ProtectedRoute allowedRoles={['ADMIN', 'EXAM_CELL', 'FACULTY']}>
                   <PlanLayoutPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/audit-logs"
+              element={
+                <ProtectedRoute allowedRoles={['ADMIN', 'EXAM_CELL']}>
+                  <AuditLogsPage />
                 </ProtectedRoute>
               }
             />

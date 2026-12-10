@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import {
+  approvePlan,
   fetchPlanOverview,
   fetchRoomLayout,
   manualAssignSeat,
@@ -20,6 +21,7 @@ import {
   manualRemoveSeat,
   manualReplaceSeat,
   manualUnblockBench,
+  publishPlan,
   searchRollInPlan,
   type BenchCell
 } from '../../lib/layoutApi';
@@ -45,6 +47,8 @@ export function PlanLayoutPage() {
   const [searchInput, setSearchInput] = useState('');
   const [searchError, setSearchError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [confirmAction, setConfirmAction] = useState<'APPROVE' | 'PUBLISH' | null>(null);
   const [assignRegNo, setAssignRegNo] = useState('');
   const [replaceMap, setReplaceMap] = useState<Record<string, string>>({});
   const [blockReason, setBlockReason] = useState('Maintenance / Broken bench');
@@ -113,6 +117,36 @@ export function PlanLayoutPage() {
     onError: (err) => setActionError(err instanceof ApiError ? err.message : 'Unblock failed')
   });
 
+  const approveMut = useMutation({
+    mutationFn: () => approvePlan(planId!),
+    onSuccess: () => {
+      setConfirmAction(null);
+      setStatusNotice('Plan approved. You can now publish it to students, HODs, and faculty.');
+      invalidateAll();
+    },
+    onError: (err) => {
+      setConfirmAction(null);
+      setActionError(err instanceof ApiError ? err.message : 'Approval failed');
+    }
+  });
+
+  const publishMut = useMutation({
+    mutationFn: () => publishPlan(planId!),
+    onSuccess: (res) => {
+      setConfirmAction(null);
+      setStatusNotice(
+        res.replacesVersion
+          ? `Version ${res.plan.version} published (superseded Version ${res.replacesVersion}).`
+          : `Version ${res.plan.version} published permanently.`
+      );
+      invalidateAll();
+    },
+    onError: (err) => {
+      setConfirmAction(null);
+      setActionError(err instanceof ApiError ? err.message : 'Publishing failed');
+    }
+  });
+
   async function handleSearch(e: React.FormEvent) {
     e.preventDefault();
     if (!searchInput.trim() || !planId) return;
@@ -173,6 +207,26 @@ export function PlanLayoutPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {canEditRole && plan.status === 'DRAFT' && (
+            <button
+              type="button"
+              disabled={!validation?.valid || approveMut.isPending}
+              onClick={() => setConfirmAction('APPROVE')}
+              className="rounded-lg bg-indigo-600 px-3.5 py-1.5 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-40"
+            >
+              Approve Plan
+            </button>
+          )}
+          {canEditRole && plan.status === 'APPROVED' && (
+            <button
+              type="button"
+              disabled={!validation?.valid || publishMut.isPending}
+              onClick={() => setConfirmAction('PUBLISH')}
+              className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-40"
+            >
+              Publish Plan
+            </button>
+          )}
           <Link
             to={`/exams/${exam.id}`}
             className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
@@ -181,6 +235,65 @@ export function PlanLayoutPage() {
           </Link>
         </div>
       </div>
+
+      {statusNotice && (
+        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-800">
+          {statusNotice}
+        </div>
+      )}
+
+      {(plan.approvedBy || plan.publishedBy) && (
+        <div className="rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-600 flex flex-wrap gap-4">
+          {plan.approvedBy && (
+            <span>
+              Approved by <strong className="text-slate-900">{plan.approvedBy.name}</strong> on{' '}
+              {plan.approvedAt ? new Date(plan.approvedAt).toLocaleString() : ''}
+            </span>
+          )}
+          {plan.publishedBy && (
+            <span>
+              Published by <strong className="text-slate-900">{plan.publishedBy.name}</strong> on{' '}
+              {plan.publishedAt ? new Date(plan.publishedAt).toLocaleString() : ''}
+            </span>
+          )}
+        </div>
+      )}
+
+      {confirmAction && (
+        <div className="rounded-xl border-2 border-indigo-300 bg-indigo-50 p-4 flex flex-wrap items-center justify-between gap-4">
+          <div className="text-sm text-indigo-950">
+            <strong>
+              {confirmAction === 'APPROVE'
+                ? `Confirm Approval of Version ${plan.version}?`
+                : `Confirm Publishing Version ${plan.version}?`}
+            </strong>
+            <p className="text-xs text-indigo-800 mt-0.5">
+              {confirmAction === 'APPROVE'
+                ? 'Approved plans are locked against manual edits.'
+                : 'Publishing makes seats visible on Student Seat Lookup, marks any older version Superseded, and sends HOD & faculty email notifications.'}
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setConfirmAction(null)}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                confirmAction === 'APPROVE' ? approveMut.mutate() : publishMut.mutate()
+              }
+              disabled={approveMut.isPending || publishMut.isPending}
+              className="rounded-lg bg-indigo-700 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-800"
+            >
+              {approveMut.isPending || publishMut.isPending ? 'Working...' : 'Confirm'}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Room Tabs + Roll Number Search */}
       <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm flex flex-wrap items-center justify-between gap-4">
