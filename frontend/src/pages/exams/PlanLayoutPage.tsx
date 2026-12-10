@@ -3,8 +3,11 @@ import { Link, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
+  Archive,
   Ban,
   CheckCircle2,
+  Download,
+  FileSpreadsheet,
   RefreshCw,
   Search,
   Unlock,
@@ -25,7 +28,7 @@ import {
   searchRollInPlan,
   type BenchCell
 } from '../../lib/layoutApi';
-import { ApiError } from '../../lib/api';
+import { ApiError, downloadApiFile } from '../../lib/api';
 
 export function PlanLayoutPage() {
   const { planId } = useParams<{ planId: string }>();
@@ -294,6 +297,93 @@ export function PlanLayoutPage() {
           </div>
         </div>
       )}
+
+      {/* Reports Download Bar (respects faculty permissions) */}
+      <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
+        <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+          Reports & Exports (v{plan.version})
+        </span>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() =>
+              void downloadApiFile(
+                `/plans/${plan.id}/reports/master?format=pdf`,
+                `master-report-v${plan.version}.pdf`
+              ).catch((e) => setActionError(e.message))
+            }
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Master PDF
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              void downloadApiFile(
+                `/plans/${plan.id}/reports/classroom-pdf${activeRoomId ? `?roomId=${activeRoomId}` : ''}`,
+                `room-layout-v${plan.version}.pdf`
+              ).catch((e) => setActionError(e.message))
+            }
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Current Room PDF
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              void downloadApiFile(
+                `/plans/${plan.id}/reports/attendance-pdf`,
+                `attendance-sheets-v${plan.version}.pdf`
+              ).catch((e) => setActionError(e.message))
+            }
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Attendance PDF
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              void downloadApiFile(
+                `/plans/${plan.id}/reports/student-wise?format=pdf`,
+                `student-wise-v${plan.version}.pdf`
+              ).catch((e) => setActionError(e.message))
+            }
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Student-wise PDF
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              void downloadApiFile(
+                `/plans/${plan.id}/reports/excel`,
+                `smartseat-reports-v${plan.version}.xlsx`
+              ).catch((e) => setActionError(e.message))
+            }
+            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+          >
+            <FileSpreadsheet className="h-3.5 w-3.5" />
+            Excel (.xlsx)
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              void downloadApiFile(
+                `/plans/${plan.id}/reports/bulk-zip`,
+                `smartseat-bulk-v${plan.version}.zip`
+              ).catch((e) => setActionError(e.message))
+            }
+            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+          >
+            <Archive className="h-3.5 w-3.5" />
+            Bulk Download (.zip)
+          </button>
+        </div>
+      </div>
 
       {/* Room Tabs + Roll Number Search */}
       <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm flex flex-wrap items-center justify-between gap-4">

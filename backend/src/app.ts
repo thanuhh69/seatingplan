@@ -16,6 +16,7 @@ import { examRoutes } from './routes/exams.js';
 import { planGenerationRoutes } from './routes/plans.js';
 import { layoutRoutes } from './routes/layout.js';
 import { publishRoutes } from './routes/publish.js';
+import { reportRoutes } from './routes/reports.js';
 
 export function buildApp(): FastifyInstance {
   const env = getEnv();
@@ -86,6 +87,7 @@ export function buildApp(): FastifyInstance {
   app.register(planGenerationRoutes);
   app.register(layoutRoutes);
   app.register(publishRoutes);
+  app.register(reportRoutes);
 
   return app;
 }
