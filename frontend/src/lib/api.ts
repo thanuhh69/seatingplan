@@ -1,0 +1,108 @@
+const API_BASE = import.meta.env.VITE_API_URL || '/api';
+
+export type UserRole = 'ADMIN' | 'EXAM_CELL' | 'FACULTY';
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  name: string;
+  role: UserRole;
+  faculty: {
+    id: string;
+    role: 'HOD' | 'INVIGILATOR' | 'FACULTY';
+    branch: { id: string; code: string; name: string } | null;
+    reportPermission: {
+      canViewMaster: boolean;
+      canViewRoomPdf: boolean;
+      canViewAttendance: boolean;
+      canViewStudentList: boolean;
+      branchOnly: boolean;
+    } | null;
+  } | null;
+}
+
+export interface OverviewStats {
+  academicYears: number;
+  branches: number;
+  sections: number;
+  students: number;
+  classrooms: number;
+  faculty: number;
+  exams: number;
+}
+
+const TOKEN_STORAGE_KEY = 'smartseat_access_token';
+
+export function getStoredToken(): string | null {
+  return localStorage.getItem(TOKEN_STORAGE_KEY);
+}
+
+export function setStoredToken(token: string | null): void {
+  if (token) {
+    localStorage.setItem(TOKEN_STORAGE_KEY, token);
+  } else {
+    localStorage.removeItem(TOKEN_STORAGE_KEY);
+  }
+}
+
+export class ApiError extends Error {
+  status: number;
+  details?: Array<{ path: string; message: string }>;
+
+  constructor(
+    status: number,
+    message: string,
+    details?: Array<{ path: string; message: string }>
+  ) {
+    super(message);
+    this.status = status;
+    this.details = details;
+  }
+}
+
+export async function apiFetch<T>(
+  path: string,
+  options: RequestInit = {}
+): Promise<T> {
+  const token = getStoredToken();
+  const headers = new Headers(options.headers);
+  if (!headers.has('Content-Type') && options.body) {
+    headers.set('Content-Type', 'application/json');
+  }
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+
+  const res = await fetch(`${API_BASE}${path}`, {
+    ...options,
+    headers
+  });
+
+  const payload = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new ApiError(
+      res.status,
+      payload.message || `Request failed with status ${res.status}`,
+      payload.details
+    );
+  }
+  return payload as T;
+}
+
+export async function loginRequest(
+  email: string,
+  password: string
+): Promise<{ token: string; user: AuthUser }> {
+  return apiFetch('/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ email, password })
+  });
+}
+
+export async function fetchMe(): Promise<{ user: AuthUser }> {
+  return apiFetch('/auth/me');
+}
+
+export async function fetchOverviewStats(): Promise<OverviewStats> {
+  return apiFetch('/overview/stats');
+}

@@ -1,0 +1,69 @@
+import Fastify, { type FastifyInstance } from 'fastify';
+import cors from '@fastify/cors';
+import { ZodError } from 'zod';
+import { Prisma } from '@prisma/client';
+import { getEnv } from './config/env.js';
+import { healthRoutes } from './routes/health.js';
+import { authRoutes } from './routes/auth.js';
+
+export function buildApp(): FastifyInstance {
+  const env = getEnv();
+  const app = Fastify({
+    logger: env.NODE_ENV === 'development'
+  });
+
+  app.register(cors, {
+    origin: env.CORS_ORIGIN.split(',').map((s) => s.trim()),
+    credentials: true
+  });
+
+  app.setErrorHandler((error, _request, reply) => {
+    if (error instanceof ZodError) {
+      return reply.code(400).send({
+        error: 'ValidationError',
+        message: 'Invalid request input',
+        details: error.issues.map((issue) => ({
+          path: issue.path.join('.'),
+          message: issue.message
+        }))
+      });
+    }
+
+    if (error instanceof Prisma.PrismaClientKnownRequestError) {
+      if (error.code === 'P2002') {
+        return reply.code(409).send({
+          error: 'Conflict',
+          message: 'A record with these unique values already exists'
+        });
+      }
+      if (error.code === 'P2003') {
+        return reply.code(400).send({
+          error: 'ReferenceError',
+          message: 'Referenced record does not exist or cannot be removed while in use'
+        });
+      }
+      if (error.code === 'P2025') {
+        return reply.code(404).send({
+          error: 'NotFound',
+          message: 'Requested record was not found'
+        });
+      }
+    }
+
+    app.log.error(error);
+    const statusCode =
+      typeof (error as { statusCode?: unknown }).statusCode === 'number'
+        ? (error as { statusCode: number }).statusCode
+        : 500;
+    const errorMessage = error instanceof Error ? error.message : 'Request failed';
+    return reply.code(statusCode).send({
+      error: statusCode >= 500 ? 'InternalServerError' : 'RequestError',
+      message: statusCode >= 500 ? 'An unexpected error occurred' : errorMessage
+    });
+  });
+
+  app.register(healthRoutes);
+  app.register(authRoutes);
+
+  return app;
+}

@@ -1,0 +1,455 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  ADMIN
+  EXAM_CELL
+  FACULTY
+}
+
+enum FacultyRole {
+  HOD
+  INVIGILATOR
+  FACULTY
+}
+
+enum ClassroomType {
+  NORMAL
+  DRAWING_HALL
+}
+
+enum ExamType {
+  MID1
+  MID2
+  SEMESTER
+  SUPPLEMENTARY
+  OTHER
+}
+
+enum ExamSession {
+  FN
+  AN
+}
+
+enum SubjectMode {
+  SAME_SUBJECT
+  DIFFERENT_SUBJECTS
+}
+
+enum PlanStatus {
+  DRAFT
+  APPROVED
+  PUBLISHED
+  SUPERSEDED
+}
+
+enum NotificationStatus {
+  PENDING
+  SENT
+  FAILED
+  RETRIED
+}
+
+model AcademicYear {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  startDate DateTime @map("start_date") @db.Date
+  endDate   DateTime @map("end_date") @db.Date
+  isActive  Boolean  @default(false) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  branches Branch[]
+  students Student[]
+  exams    Exam[]
+
+  @@index([isActive])
+  @@map("academic_year")
+}
+
+model Branch {
+  id             String   @id @default(cuid())
+  academicYearId String   @map("academic_year_id")
+  code           String
+  name           String
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  academicYear AcademicYear @relation(fields: [academicYearId], references: [id], onDelete: Restrict)
+  sections     Section[]
+  students     Student[]
+  faculty      Faculty[]
+  examGroups   ExamGroup[]
+
+  @@unique([academicYearId, code])
+  @@index([academicYearId])
+  @@map("branch")
+}
+
+model Section {
+  id          String   @id @default(cuid())
+  branchId    String   @map("branch_id")
+  yearOfStudy Int      @map("year_of_study")
+  name        String
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  branch            Branch             @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  students          Student[]
+  examGroupSections ExamGroupSection[]
+
+  @@unique([branchId, yearOfStudy, name])
+  @@index([branchId])
+  @@index([branchId, yearOfStudy])
+  @@map("section")
+}
+
+model Student {
+  id             String   @id @default(cuid())
+  academicYearId String   @map("academic_year_id")
+  regNo          String   @map("reg_no")
+  name           String
+  branchId       String   @map("branch_id")
+  sectionId      String   @map("section_id")
+  yearOfStudy    Int      @map("year_of_study")
+  dob            DateTime @db.Date
+  email          String?
+  isActive       Boolean  @default(true) @map("is_active")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  academicYear AcademicYear @relation(fields: [academicYearId], references: [id], onDelete: Restrict)
+  branch       Branch       @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  section      Section      @relation(fields: [sectionId], references: [id], onDelete: Restrict)
+  detentions   Detention[]
+  allocations  Allocation[]
+
+  @@unique([academicYearId, regNo])
+  @@index([academicYearId])
+  @@index([regNo])
+  @@index([branchId])
+  @@index([sectionId])
+  @@index([academicYearId, branchId, yearOfStudy, sectionId])
+  @@map("student")
+}
+
+model Detention {
+  id          String    @id @default(cuid())
+  studentId   String    @map("student_id")
+  fromDate    DateTime  @map("from_date") @db.Date
+  toDate      DateTime? @map("to_date") @db.Date
+  reason      String
+  active      Boolean   @default(true)
+  createdById String?   @map("created_by_id")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  student   Student @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  createdBy User?   @relation("DetentionCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([studentId])
+  @@index([studentId, active])
+  @@index([active])
+  @@index([createdById])
+  @@map("detention")
+}
+
+model Classroom {
+  id               String        @id @default(cuid())
+  name             String        @unique
+  building         String
+  floor            Int
+  type             ClassroomType @default(NORMAL)
+  numColumns       Int           @map("num_columns")
+  benchesPerColumn Int[]         @map("benches_per_column")
+  studentsPerBench Int           @map("students_per_bench")
+  totalBenches     Int           @map("total_benches")
+  capacity         Int
+  isAvailable      Boolean       @default(true) @map("is_available")
+  notes            String?
+  createdAt        DateTime      @default(now()) @map("created_at")
+  updatedAt        DateTime      @updatedAt @map("updated_at")
+
+  examRooms   ExamRoom[]
+  allocations Allocation[]
+  benchBlocks BenchBlock[]
+
+  @@index([building, floor])
+  @@index([type])
+  @@index([isAvailable])
+  @@map("classroom")
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  name         String
+  passwordHash String   @map("password_hash")
+  role         UserRole
+  isActive     Boolean  @default(true) @map("is_active")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  faculty           Faculty?
+  createdDetentions Detention[]   @relation("DetentionCreatedBy")
+  createdExams      Exam[]        @relation("ExamCreatedBy")
+  createdPlans      SeatingPlan[] @relation("PlanCreatedBy")
+  approvedPlans     SeatingPlan[] @relation("PlanApprovedBy")
+  publishedPlans    SeatingPlan[] @relation("PlanPublishedBy")
+  createdBlocks     BenchBlock[]  @relation("BenchBlockCreatedBy")
+  auditLogs         AuditLog[]    @relation("AuditActor")
+
+  @@index([role])
+  @@map("user")
+}
+
+model Faculty {
+  id        String      @id @default(cuid())
+  name      String
+  email     String      @unique
+  role      FacultyRole @default(FACULTY)
+  branchId  String?     @map("branch_id")
+  userId    String?     @unique @map("user_id")
+  isActive  Boolean     @default(true) @map("is_active")
+  createdAt DateTime    @default(now()) @map("created_at")
+  updatedAt DateTime    @updatedAt @map("updated_at")
+
+  branch           Branch?                  @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  user             User?                    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  examRooms        ExamRoom[]
+  reportPermission FacultyReportPermission?
+
+  @@index([branchId])
+  @@index([role])
+  @@index([userId])
+  @@map("faculty")
+}
+
+model FacultyReportPermission {
+  id                 String   @id @default(cuid())
+  facultyId          String   @unique @map("faculty_id")
+  canViewMaster      Boolean  @default(false) @map("can_view_master")
+  canViewRoomPdf     Boolean  @default(true) @map("can_view_room_pdf")
+  canViewAttendance  Boolean  @default(false) @map("can_view_attendance")
+  canViewStudentList Boolean  @default(false) @map("can_view_student_list")
+  branchOnly         Boolean  @default(true) @map("branch_only")
+  updatedAt          DateTime @updatedAt @map("updated_at")
+
+  faculty Faculty @relation(fields: [facultyId], references: [id], onDelete: Cascade)
+
+  @@index([facultyId])
+  @@map("faculty_report_permission")
+}
+
+model Exam {
+  id             String      @id @default(cuid())
+  academicYearId String      @map("academic_year_id")
+  name           String
+  type           ExamType
+  date           DateTime    @db.Date
+  session        ExamSession
+  startTime      String      @map("start_time")
+  endTime        String      @map("end_time")
+  subjectMode    SubjectMode @map("subject_mode")
+  createdById    String?     @map("created_by_id")
+  createdAt      DateTime    @default(now()) @map("created_at")
+  updatedAt      DateTime    @updatedAt @map("updated_at")
+
+  academicYear  AcademicYear      @relation(fields: [academicYearId], references: [id], onDelete: Restrict)
+  createdBy     User?             @relation("ExamCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  groups        ExamGroup[]
+  rooms         ExamRoom[]
+  plans         SeatingPlan[]
+  notifications NotificationLog[]
+
+  @@index([academicYearId])
+  @@index([date, session])
+  @@index([createdById])
+  @@map("exam")
+}
+
+model ExamGroup {
+  id          String   @id @default(cuid())
+  examId      String   @map("exam_id")
+  branchId    String   @map("branch_id")
+  yearOfStudy Int      @map("year_of_study")
+  subjectCode String   @map("subject_code")
+  subjectName String   @map("subject_name")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  exam        Exam               @relation(fields: [examId], references: [id], onDelete: Cascade)
+  branch      Branch             @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  sections    ExamGroupSection[]
+  allocations Allocation[]
+
+  @@index([examId])
+  @@index([branchId])
+  @@index([subjectCode])
+  @@map("exam_group")
+}
+
+model ExamGroupSection {
+  examGroupId String @map("exam_group_id")
+  sectionId   String @map("section_id")
+
+  examGroup ExamGroup @relation(fields: [examGroupId], references: [id], onDelete: Cascade)
+  section   Section   @relation(fields: [sectionId], references: [id], onDelete: Restrict)
+
+  @@id([examGroupId, sectionId])
+  @@index([examGroupId])
+  @@index([sectionId])
+  @@map("exam_group_section")
+}
+
+model ExamRoom {
+  id            String   @id @default(cuid())
+  examId        String   @map("exam_id")
+  roomId        String   @map("room_id")
+  priorityOrder Int      @map("priority_order")
+  invigilatorId String?  @map("invigilator_id")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  exam        Exam      @relation(fields: [examId], references: [id], onDelete: Cascade)
+  room        Classroom @relation(fields: [roomId], references: [id], onDelete: Restrict)
+  invigilator Faculty?  @relation(fields: [invigilatorId], references: [id], onDelete: SetNull)
+
+  @@unique([examId, roomId])
+  @@index([examId])
+  @@index([roomId])
+  @@index([invigilatorId])
+  @@index([examId, priorityOrder])
+  @@map("exam_room")
+}
+
+model SeatingPlan {
+  id               String     @id @default(cuid())
+  examId           String     @map("exam_id")
+  version          Int
+  status           PlanStatus @default(DRAFT)
+  approvedById     String?    @map("approved_by_id")
+  approvedAt       DateTime?  @map("approved_at")
+  publishedById    String?    @map("published_by_id")
+  publishedAt      DateTime?  @map("published_at")
+  priorityJson     Json       @map("priority_json")
+  roomSnapshotJson Json       @map("room_snapshot_json")
+  validationJson   Json?      @map("validation_json")
+  createdById      String?    @map("created_by_id")
+  createdAt        DateTime   @default(now()) @map("created_at")
+  updatedAt        DateTime   @updatedAt @map("updated_at")
+
+  exam          Exam              @relation(fields: [examId], references: [id], onDelete: Cascade)
+  approvedBy    User?             @relation("PlanApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
+  publishedBy   User?             @relation("PlanPublishedBy", fields: [publishedById], references: [id], onDelete: SetNull)
+  createdBy     User?             @relation("PlanCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  allocations   Allocation[]
+  benchBlocks   BenchBlock[]
+  notifications NotificationLog[]
+
+  @@unique([examId, version])
+  @@index([examId])
+  @@index([examId, status])
+  @@index([approvedById])
+  @@index([publishedById])
+  @@index([createdById])
+  @@map("seating_plan")
+}
+
+model Allocation {
+  id          String   @id @default(cuid())
+  planId      String   @map("plan_id")
+  studentId   String   @map("student_id")
+  roomId      String   @map("room_id")
+  examGroupId String?  @map("exam_group_id")
+  columnNo    Int      @map("column_no")
+  benchNo     Int      @map("bench_no")
+  seatNo      Int      @map("seat_no")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  plan      SeatingPlan @relation(fields: [planId], references: [id], onDelete: Cascade)
+  student   Student     @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  room      Classroom   @relation(fields: [roomId], references: [id], onDelete: Restrict)
+  examGroup ExamGroup?  @relation(fields: [examGroupId], references: [id], onDelete: SetNull)
+
+  @@unique([planId, studentId])
+  @@unique([planId, roomId, columnNo, benchNo, seatNo])
+  @@index([planId])
+  @@index([studentId])
+  @@index([roomId])
+  @@index([planId, roomId])
+  @@index([examGroupId])
+  @@map("allocation")
+}
+
+model BenchBlock {
+  id          String   @id @default(cuid())
+  planId      String?  @map("plan_id")
+  roomId      String   @map("room_id")
+  columnNo    Int      @map("column_no")
+  benchNo     Int      @map("bench_no")
+  reason      String?
+  createdById String?  @map("created_by_id")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  plan      SeatingPlan? @relation(fields: [planId], references: [id], onDelete: Cascade)
+  room      Classroom    @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  createdBy User?        @relation("BenchBlockCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@unique([planId, roomId, columnNo, benchNo])
+  @@index([planId])
+  @@index([roomId])
+  @@index([planId, roomId])
+  @@index([createdById])
+  @@map("bench_block")
+}
+
+model NotificationLog {
+  id               String             @id @default(cuid())
+  examId           String?            @map("exam_id")
+  planId           String?            @map("plan_id")
+  recipientEmail   String             @map("recipient_email")
+  recipientRole    String             @map("recipient_role")
+  notificationType String             @map("notification_type")
+  subject          String
+  status           NotificationStatus @default(PENDING)
+  retryCount       Int                @default(0) @map("retry_count")
+  errorMessage     String?            @map("error_message")
+  sentAt           DateTime?          @map("sent_at")
+  createdAt        DateTime           @default(now()) @map("created_at")
+  updatedAt        DateTime           @updatedAt @map("updated_at")
+
+  exam Exam?        @relation(fields: [examId], references: [id], onDelete: SetNull)
+  plan SeatingPlan? @relation(fields: [planId], references: [id], onDelete: SetNull)
+
+  @@index([examId])
+  @@index([planId])
+  @@index([status])
+  @@index([recipientEmail])
+  @@map("notification_log")
+}
+
+model AuditLog {
+  id            String   @id @default(cuid())
+  actorUserId   String?  @map("actor_user_id")
+  actorRole     String?  @map("actor_role")
+  action        String
+  entityType    String   @map("entity_type")
+  entityId      String?  @map("entity_id")
+  beforeSummary Json?    @map("before_summary")
+  afterSummary  Json?    @map("after_summary")
+  ipAddress     String?  @map("ip_address")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  actorUser User? @relation("AuditActor", fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([actorUserId])
+  @@index([action])
+  @@index([entityType, entityId])
+  @@index([createdAt])
+  @@map("audit_log")
+}
