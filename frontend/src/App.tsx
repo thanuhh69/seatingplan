@@ -5,7 +5,7 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import { AppLayout } from './components/AppLayout';
 import { LoginPage } from './pages/LoginPage';
 import { DashboardPage } from './pages/DashboardPage';
-import { StudentLookupPlaceholder } from './pages/StudentLookupPlaceholder';
+import { StudentLookupPage } from './pages/StudentLookupPage';
 import { AcademicYearsPage } from './pages/admin/AcademicYearsPage';
 import { BranchesSectionsPage } from './pages/admin/BranchesSectionsPage';
 import { StudentsPage } from './pages/admin/StudentsPage';
@@ -81,7 +81,7 @@ export function App() {
                 </PublicOnlyRoute>
               }
             />
-            <Route path="/student-lookup" element={<StudentLookupPlaceholder />} />
+            <Route path="/student-lookup" element={<StudentLookupPage />} />
             <Route
               path="/"
               element={
