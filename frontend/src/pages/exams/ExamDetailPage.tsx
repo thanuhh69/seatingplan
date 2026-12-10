@@ -559,7 +559,7 @@ export function ExamDetailPage() {
             {plans.map((p) => (
               <div
                 key={p.id}
-                className="flex items-center justify-between rounded-lg border border-slate-200 px-4 py-2.5"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 px-4 py-2.5"
               >
                 <div>
                   <span className="font-semibold">Version {p.version}</span> ·{' '}
@@ -567,7 +567,18 @@ export function ExamDetailPage() {
                     {p.status}
                   </span>{' '}
                   · {p._count.allocations} students seated
+                  {p.approvedBy && (
+                    <span className="text-xs text-slate-500 ml-2">
+                      Approved by {p.approvedBy.name}
+                    </span>
+                  )}
                 </div>
+                <Link
+                  to={`/plans/${p.id}/layout`}
+                  className="rounded-lg bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
+                >
+                  Open Bench Layout
+                </Link>
               </div>
             ))}
           </div>

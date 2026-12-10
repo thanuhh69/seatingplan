@@ -1,0 +1,625 @@
+import React, { useEffect, useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  AlertTriangle,
+  Ban,
+  CheckCircle2,
+  RefreshCw,
+  Search,
+  Unlock,
+  UserMinus,
+  UserPlus
+} from 'lucide-react';
+import { useAuth } from '../../context/AuthContext';
+import {
+  fetchPlanOverview,
+  fetchRoomLayout,
+  manualAssignSeat,
+  manualBlockBench,
+  manualRemoveSeat,
+  manualReplaceSeat,
+  manualUnblockBench,
+  searchRollInPlan,
+  type BenchCell
+} from '../../lib/layoutApi';
+import { ApiError } from '../../lib/api';
+
+export function PlanLayoutPage() {
+  const { planId } = useParams<{ planId: string }>();
+  const { user } = useAuth();
+  const canEditRole = user?.role === 'ADMIN' || user?.role === 'EXAM_CELL';
+  const queryClient = useQueryClient();
+
+  const [activeRoomId, setActiveRoomId] = useState<string>('');
+  const [selectedBenchCoord, setSelectedBenchCoord] = useState<{
+    columnNo: number;
+    benchNo: number;
+  } | null>(null);
+  const [highlightCoord, setHighlightCoord] = useState<{
+    roomId: string;
+    columnNo: number;
+    benchNo: number;
+  } | null>(null);
+
+  const [searchInput, setSearchInput] = useState('');
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [assignRegNo, setAssignRegNo] = useState('');
+  const [replaceMap, setReplaceMap] = useState<Record<string, string>>({});
+  const [blockReason, setBlockReason] = useState('Maintenance / Broken bench');
+
+  const overviewQuery = useQuery({
+    queryKey: ['plan-overview', planId],
+    queryFn: () => fetchPlanOverview(planId!),
+    enabled: Boolean(planId)
+  });
+
+  useEffect(() => {
+    if (!activeRoomId && overviewQuery.data?.rooms.length) {
+      setActiveRoomId(overviewQuery.data.rooms[0].roomId);
+    }
+  }, [overviewQuery.data, activeRoomId]);
+
+  const layoutQuery = useQuery({
+    queryKey: ['room-layout', planId, activeRoomId],
+    queryFn: () => fetchRoomLayout(planId!, activeRoomId),
+    enabled: Boolean(planId && activeRoomId)
+  });
+
+  const invalidateAll = () => {
+    setActionError(null);
+    void queryClient.invalidateQueries({ queryKey: ['plan-overview', planId] });
+    void queryClient.invalidateQueries({ queryKey: ['room-layout', planId, activeRoomId] });
+  };
+
+  const assignMut = useMutation({
+    mutationFn: (body: { roomId: string; columnNo: number; benchNo: number; regNo: string }) =>
+      manualAssignSeat(planId!, body),
+    onSuccess: () => {
+      setAssignRegNo('');
+      invalidateAll();
+    },
+    onError: (err) => setActionError(err instanceof ApiError ? err.message : 'Assign failed')
+  });
+
+  const removeMut = useMutation({
+    mutationFn: (allocationId: string) => manualRemoveSeat(planId!, allocationId),
+    onSuccess: invalidateAll,
+    onError: (err) => setActionError(err instanceof ApiError ? err.message : 'Remove failed')
+  });
+
+  const replaceMut = useMutation({
+    mutationFn: ({ allocationId, newRegNo }: { allocationId: string; newRegNo: string }) =>
+      manualReplaceSeat(planId!, allocationId, newRegNo),
+    onSuccess: (_res, vars) => {
+      setReplaceMap((prev) => ({ ...prev, [vars.allocationId]: '' }));
+      invalidateAll();
+    },
+    onError: (err) => setActionError(err instanceof ApiError ? err.message : 'Replace failed')
+  });
+
+  const blockMut = useMutation({
+    mutationFn: (body: { roomId: string; columnNo: number; benchNo: number; reason?: string }) =>
+      manualBlockBench(planId!, body),
+    onSuccess: invalidateAll,
+    onError: (err) => setActionError(err instanceof ApiError ? err.message : 'Block failed')
+  });
+
+  const unblockMut = useMutation({
+    mutationFn: (body: { roomId: string; columnNo: number; benchNo: number }) =>
+      manualUnblockBench(planId!, body),
+    onSuccess: invalidateAll,
+    onError: (err) => setActionError(err instanceof ApiError ? err.message : 'Unblock failed')
+  });
+
+  async function handleSearch(e: React.FormEvent) {
+    e.preventDefault();
+    if (!searchInput.trim() || !planId) return;
+    setSearchError(null);
+    try {
+      const match = await searchRollInPlan(planId, searchInput.trim());
+      setActiveRoomId(match.room.id);
+      setSelectedBenchCoord({ columnNo: match.columnNo, benchNo: match.benchNo });
+      setHighlightCoord({
+        roomId: match.room.id,
+        columnNo: match.columnNo,
+        benchNo: match.benchNo
+      });
+    } catch (err) {
+      setHighlightCoord(null);
+      setSearchError(err instanceof ApiError ? err.message : 'Roll number not found');
+    }
+  }
+
+  if (overviewQuery.isLoading) {
+    return <div className="p-8 text-sm text-slate-500">Loading seating layout...</div>;
+  }
+  if (overviewQuery.isError || !overviewQuery.data) {
+    return (
+      <div className="rounded-xl border border-red-200 bg-red-50 p-6 text-sm text-red-700">
+        Unable to load seating plan layout.
+      </div>
+    );
+  }
+
+  const { plan, exam, rooms, unseatedStudents } = overviewQuery.data;
+  const isDraftEditable = canEditRole && plan.status === 'DRAFT';
+
+  const layout = layoutQuery.data;
+  let selectedBench: BenchCell | null = null;
+  if (layout && selectedBenchCoord) {
+    const col = layout.columns.find((c) => c.columnNo === selectedBenchCoord.columnNo);
+    selectedBench = col?.benches.find((b) => b.benchNo === selectedBenchCoord.benchNo) ?? null;
+  }
+
+  const validation = layout?.validation ?? plan.validationJson;
+
+  return (
+    <div className="space-y-5">
+      {/* Header */}
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-2xl font-bold text-slate-900">{exam.name}</h1>
+            <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-indigo-50 text-indigo-700">
+              Version {plan.version} · {plan.status}
+            </span>
+          </div>
+          <p className="text-sm text-slate-600 mt-1">
+            {exam.date.slice(0, 10)} · {exam.session} ({exam.startTime}–{exam.endTime}) ·{' '}
+            {exam.subjectMode === 'SAME_SUBJECT' ? 'Same Subject (2/bench)' : 'Mixed Subjects (3/bench)'}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            to={`/exams/${exam.id}`}
+            className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
+          >
+            Back to Exam
+          </Link>
+        </div>
+      </div>
+
+      {/* Room Tabs + Roll Number Search */}
+      <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm flex flex-wrap items-center justify-between gap-4">
+        <div className="flex flex-wrap gap-2">
+          {rooms.map((r) => (
+            <button
+              key={r.roomId}
+              type="button"
+              onClick={() => {
+                setActiveRoomId(r.roomId);
+                setSelectedBenchCoord(null);
+                setActionError(null);
+              }}
+              className={`rounded-lg px-3 py-1.5 text-xs font-semibold border transition-colors ${
+                activeRoomId === r.roomId
+                  ? 'bg-indigo-600 text-white border-indigo-600'
+                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+              }`}
+            >
+              {r.name} ({r.seatedCount}/{r.effectiveCapacity})
+            </button>
+          ))}
+        </div>
+
+        <form onSubmit={handleSearch} className="flex items-center gap-2">
+          <div className="relative">
+            <Search className="h-4 w-4 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              placeholder="Search roll number..."
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              className="rounded-lg border border-slate-300 pl-8 pr-3 py-1.5 text-sm w-48"
+            />
+          </div>
+          <button
+            type="submit"
+            className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+          >
+            Find
+          </button>
+        </form>
+      </div>
+
+      {searchError && (
+        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-sm text-red-700">
+          {searchError}
+        </div>
+      )}
+
+      {/* Strictly TWO-COLOUR Legend + Counters */}
+      {layout && (
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="bg-white rounded-xl border border-slate-200 p-3.5">
+            <p className="text-xs text-slate-500">Allocated Benches (Green)</p>
+            <p className="text-xl font-bold text-emerald-700 mt-0.5">
+              {layout.counters.allocatedBenches}
+            </p>
+          </div>
+          <div className="bg-white rounded-xl border border-slate-200 p-3.5">
+            <p className="text-xs text-slate-500">Not Allocated Benches (Red)</p>
+            <p className="text-xl font-bold text-red-700 mt-0.5">
+              {layout.counters.notAllocatedBenches}
+            </p>
+          </div>
+          <div className="bg-white rounded-xl border border-slate-200 p-3.5">
+            <p className="text-xs text-slate-500">Empty Seats</p>
+            <p className="text-xl font-bold text-slate-900 mt-0.5">
+              {layout.counters.emptySeats}
+            </p>
+          </div>
+          <div className="bg-white rounded-xl border border-slate-200 p-3.5">
+            <p className="text-xs text-slate-500">Legend (2 colours only)</p>
+            <div className="flex items-center gap-3 mt-1.5 text-xs font-semibold">
+              <span className="inline-flex items-center gap-1">
+                <span className="h-3.5 w-3.5 rounded bg-emerald-500 inline-block" /> Allocated
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="h-3.5 w-3.5 rounded bg-red-500 inline-block" /> Not Allocated / Blocked
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Main Grid + Details Panel */}
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-6 items-start">
+        {/* Bench Grid (2/3 width) */}
+        <section className="xl:col-span-2 bg-white rounded-xl border border-slate-200 p-5 shadow-sm overflow-x-auto">
+          {layoutQuery.isLoading || !layout ? (
+            <div className="py-12 text-center text-sm text-slate-500">Loading room benches...</div>
+          ) : (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+                <div>
+                  <h2 className="font-bold text-slate-900">
+                    {layout.room.name} — {layout.room.building}, Floor {layout.room.floor}
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    {layout.room.type === 'DRAWING_HALL' ? 'Drawing Hall' : 'Normal Classroom'} ·{' '}
+                    Effective {layout.room.effectivePerBench} student(s)/bench · Invigilator:{' '}
+                    {layout.room.invigilatorName ?? 'Unassigned'}
+                  </p>
+                </div>
+                <span className="text-xs font-semibold px-2.5 py-1 rounded bg-slate-100 text-slate-700">
+                  FRONT / BOARD
+                </span>
+              </div>
+
+              <div
+                className="grid gap-4"
+                style={{
+                  gridTemplateColumns: `repeat(${layout.columns.length}, minmax(150px, 1fr))`
+                }}
+              >
+                {layout.columns.map((col) => (
+                  <div key={col.columnNo} className="space-y-2">
+                    <div className="text-center text-xs font-semibold text-slate-500 uppercase bg-slate-50 py-1 rounded border border-slate-200">
+                      Column {col.columnNo} ({col.benchCount})
+                    </div>
+                    {col.benches.map((bench) => {
+                      const isSelected =
+                        selectedBenchCoord?.columnNo === bench.columnNo &&
+                        selectedBenchCoord?.benchNo === bench.benchNo;
+                      const isHighlighted =
+                        highlightCoord?.roomId === activeRoomId &&
+                        highlightCoord?.columnNo === bench.columnNo &&
+                        highlightCoord?.benchNo === bench.benchNo;
+
+                      // STRICTLY TWO COLOURS: GREEN (allocated) or RED (not allocated / blocked)
+                      const colorClasses =
+                        bench.color === 'GREEN'
+                          ? 'bg-emerald-100 border-emerald-500 text-emerald-950 hover:bg-emerald-200/80'
+                          : 'bg-red-100 border-red-400 text-red-950 hover:bg-red-200/80';
+
+                      return (
+                        <button
+                          key={`${bench.columnNo}-${bench.benchNo}`}
+                          type="button"
+                          onClick={() => {
+                            setSelectedBenchCoord({
+                              columnNo: bench.columnNo,
+                              benchNo: bench.benchNo
+                            });
+                            setActionError(null);
+                          }}
+                          className={`w-full text-left rounded-lg border-2 p-2.5 transition-all ${colorClasses} ${
+                            isHighlighted
+                              ? 'ring-4 ring-slate-900 ring-offset-1'
+                              : isSelected
+                              ? 'ring-2 ring-slate-800'
+                              : ''
+                          }`}
+                        >
+                          <div className="flex items-center justify-between text-[11px] font-bold opacity-80 mb-1">
+                            <span>B{bench.benchNo}</span>
+                            <span>
+                              {bench.students.length}/{bench.capacity}
+                            </span>
+                          </div>
+                          {bench.students.length > 0 ? (
+                            <div className="space-y-0.5">
+                              {bench.students.map((st) => (
+                                <div
+                                  key={st.allocationId}
+                                  className="font-mono text-xs font-semibold truncate"
+                                >
+                                  S{st.seatNo}: {st.regNo}
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <div className="text-[11px] opacity-75 italic">Empty</div>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* Right Column: Bench Details Panel + 6-Rule Validator */}
+        <aside className="space-y-4">
+          <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
+            <h3 className="font-semibold text-slate-900 text-sm">Bench Details & Manual Actions</h3>
+
+            {actionError && (
+              <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700">
+                {actionError}
+              </div>
+            )}
+
+            {!selectedBench || !layout ? (
+              <p className="text-xs text-slate-500">
+                Click any bench in the grid to inspect classroom, column, bench number, capacity, roll numbers, free seats, or run manual actions.
+              </p>
+            ) : (
+              <div className="space-y-4 text-sm">
+                <div className="grid grid-cols-2 gap-2 text-xs bg-slate-50 rounded-lg p-3 border border-slate-200">
+                  <div>
+                    <span className="text-slate-500">Classroom:</span>{' '}
+                    <strong>{layout.room.name}</strong>
+                  </div>
+                  <div>
+                    <span className="text-slate-500">Position:</span>{' '}
+                    <strong>
+                      Col {selectedBench.columnNo}, Bench {selectedBench.benchNo}
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="text-slate-500">Capacity:</span>{' '}
+                    <strong>{selectedBench.capacity}</strong>
+                  </div>
+                  <div>
+                    <span className="text-slate-500">Free Seats:</span>{' '}
+                    <strong>{selectedBench.freeSeats}</strong>
+                  </div>
+                  <div className="col-span-2">
+                    <span className="text-slate-500">Status:</span>{' '}
+                    {selectedBench.blocked ? (
+                      <span className="font-bold text-red-700">
+                        Blocked {selectedBench.blockReason ? `(${selectedBench.blockReason})` : ''}
+                      </span>
+                    ) : selectedBench.students.length > 0 ? (
+                      <span className="font-bold text-emerald-700">Allocated</span>
+                    ) : (
+                      <span className="font-bold text-red-700">Not Allocated</span>
+                    )}
+                  </div>
+                </div>
+
+                {/* Seated students with Remove & Replace */}
+                <div className="space-y-2">
+                  <p className="text-xs font-semibold text-slate-700">Seated Roll Numbers</p>
+                  {selectedBench.students.length === 0 ? (
+                    <p className="text-xs text-slate-400">No students assigned to this bench.</p>
+                  ) : (
+                    selectedBench.students.map((st) => (
+                      <div
+                        key={st.allocationId}
+                        className="rounded-lg border border-slate-200 p-2.5 space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div>
+                            <p className="font-mono text-xs font-bold text-slate-900">
+                              Seat {st.seatNo}: {st.regNo}
+                            </p>
+                            <p className="text-xs text-slate-600">
+                              {st.name} · {st.branchCode}-{st.sectionName} (Y{st.yearOfStudy})
+                              {st.subjectCode ? ` · ${st.subjectCode}` : ''}
+                            </p>
+                          </div>
+                          {isDraftEditable && (
+                            <button
+                              type="button"
+                              onClick={() => removeMut.mutate(st.allocationId)}
+                              disabled={removeMut.isPending}
+                              className="inline-flex items-center gap-1 rounded border border-red-200 px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-50"
+                            >
+                              <UserMinus className="h-3.5 w-3.5" />
+                              Remove
+                            </button>
+                          )}
+                        </div>
+                        {isDraftEditable && (
+                          <div className="flex gap-1.5">
+                            <input
+                              type="text"
+                              placeholder="Replace with reg no..."
+                              value={replaceMap[st.allocationId] ?? ''}
+                              onChange={(e) =>
+                                setReplaceMap((prev) => ({
+                                  ...prev,
+                                  [st.allocationId]: e.target.value
+                                }))
+                              }
+                              className="flex-1 rounded border border-slate-300 px-2 py-1 text-xs"
+                            />
+                            <button
+                              type="button"
+                              disabled={!replaceMap[st.allocationId]?.trim() || replaceMut.isPending}
+                              onClick={() =>
+                                replaceMut.mutate({
+                                  allocationId: st.allocationId,
+                                  newRegNo: replaceMap[st.allocationId].trim()
+                                })
+                              }
+                              className="inline-flex items-center gap-1 rounded bg-slate-800 px-2.5 py-1 text-xs font-medium text-white hover:bg-slate-700 disabled:opacity-40"
+                            >
+                              <RefreshCw className="h-3 w-3" />
+                              Replace
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                {/* Assign student */}
+                {isDraftEditable && !selectedBench.blocked && selectedBench.freeSeats > 0 && (
+                  <div className="space-y-2 pt-2 border-t border-slate-200">
+                    <p className="text-xs font-semibold text-slate-700">Assign Student to Bench</p>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        list="unseated-students-list"
+                        placeholder="Enter register number..."
+                        value={assignRegNo}
+                        onChange={(e) => setAssignRegNo(e.target.value)}
+                        className="flex-1 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+                      />
+                      <datalist id="unseated-students-list">
+                        {unseatedStudents.map((u) => (
+                          <option key={u.id} value={u.regNo}>
+                            {u.name} ({u.branch.code}-{u.section.name})
+                          </option>
+                        ))}
+                      </datalist>
+                      <button
+                        type="button"
+                        disabled={!assignRegNo.trim() || assignMut.isPending}
+                        onClick={() =>
+                          assignMut.mutate({
+                            roomId: activeRoomId,
+                            columnNo: selectedBench!.columnNo,
+                            benchNo: selectedBench!.benchNo,
+                            regNo: assignRegNo.trim()
+                          })
+                        }
+                        className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-40"
+                      >
+                        <UserPlus className="h-3.5 w-3.5" />
+                        Assign
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Block / Unblock bench */}
+                {isDraftEditable && (
+                  <div className="pt-2 border-t border-slate-200 space-y-2">
+                    {selectedBench.blocked ? (
+                      <button
+                        type="button"
+                        disabled={unblockMut.isPending}
+                        onClick={() =>
+                          unblockMut.mutate({
+                            roomId: activeRoomId,
+                            columnNo: selectedBench!.columnNo,
+                            benchNo: selectedBench!.benchNo
+                          })
+                        }
+                        className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        <Unlock className="h-3.5 w-3.5" />
+                        Unblock Bench
+                      </button>
+                    ) : (
+                      <div className="space-y-2">
+                        <input
+                          type="text"
+                          value={blockReason}
+                          onChange={(e) => setBlockReason(e.target.value)}
+                          placeholder="Block reason..."
+                          className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+                        />
+                        <button
+                          type="button"
+                          disabled={blockMut.isPending || selectedBench.students.length > 0}
+                          onClick={() =>
+                            blockMut.mutate({
+                              roomId: activeRoomId,
+                              columnNo: selectedBench!.columnNo,
+                              benchNo: selectedBench!.benchNo,
+                              reason: blockReason.trim() || undefined
+                            })
+                          }
+                          className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-red-300 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:opacity-40"
+                        >
+                          <Ban className="h-3.5 w-3.5" />
+                          Block Bench
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* 6-Check Validator Panel */}
+          {validation && (
+            <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="font-semibold text-slate-900 text-sm">Mandatory Validation (6 Rules)</h3>
+                <span
+                  className={`text-xs font-semibold px-2 py-0.5 rounded-full ${
+                    validation.valid
+                      ? 'bg-emerald-50 text-emerald-700'
+                      : 'bg-red-50 text-red-700'
+                  }`}
+                >
+                  {validation.valid ? 'ALL PASSED' : 'ISSUES FOUND'}
+                </span>
+              </div>
+              <ul className="space-y-2 text-xs">
+                {validation.checks.map((chk) => (
+                  <li
+                    key={chk.id}
+                    className={`rounded-lg p-2.5 border ${
+                      chk.passed
+                        ? 'bg-emerald-50/50 border-emerald-200 text-emerald-900'
+                        : 'bg-red-50 border-red-200 text-red-900'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2">
+                      {chk.passed ? (
+                        <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
+                      ) : (
+                        <AlertTriangle className="h-4 w-4 text-red-600 shrink-0 mt-0.5" />
+                      )}
+                      <div>
+                        <p className="font-semibold">
+                          {chk.id}. {chk.name}
+                        </p>
+                        <p className="opacity-85 mt-0.5">{chk.message}</p>
+                      </div>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </aside>
+      </div>
+    </div>
+  );
+}
