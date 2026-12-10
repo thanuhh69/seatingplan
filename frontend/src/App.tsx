@@ -12,6 +12,9 @@ import { StudentsPage } from './pages/admin/StudentsPage';
 import { DetentionsPage } from './pages/admin/DetentionsPage';
 import { ClassroomsPage } from './pages/admin/ClassroomsPage';
 import { FacultyPage } from './pages/admin/FacultyPage';
+import { ExamsListPage } from './pages/exams/ExamsListPage';
+import { CreateExamPage } from './pages/exams/CreateExamPage';
+import { ExamDetailPage } from './pages/exams/ExamDetailPage';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -129,6 +132,30 @@ export function App() {
               element={
                 <ProtectedRoute allowedRoles={['ADMIN', 'EXAM_CELL']}>
                   <FacultyPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/exams"
+              element={
+                <ProtectedRoute allowedRoles={['ADMIN', 'EXAM_CELL', 'FACULTY']}>
+                  <ExamsListPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/exams/new"
+              element={
+                <ProtectedRoute allowedRoles={['ADMIN', 'EXAM_CELL']}>
+                  <CreateExamPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/exams/:id"
+              element={
+                <ProtectedRoute allowedRoles={['ADMIN', 'EXAM_CELL', 'FACULTY']}>
+                  <ExamDetailPage />
                 </ProtectedRoute>
               }
             />

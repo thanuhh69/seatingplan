@@ -3,6 +3,7 @@ import { NavLink } from 'react-router-dom';
 import {
   Building2,
   Calendar,
+  CalendarDays,
   GraduationCap,
   Layers,
   LayoutDashboard,
@@ -29,6 +30,7 @@ interface NavItem {
 
 const NAV_ITEMS: NavItem[] = [
   { to: '/', label: 'Overview', icon: LayoutDashboard, roles: ['ADMIN', 'EXAM_CELL', 'FACULTY'] },
+  { to: '/exams', label: 'Exams & Seating', icon: CalendarDays, roles: ['ADMIN', 'EXAM_CELL', 'FACULTY'] },
   { to: '/admin/academic-years', label: 'Academic Years', icon: Calendar, roles: ['ADMIN', 'EXAM_CELL'] },
   { to: '/admin/branches', label: 'Branches & Sections', icon: Layers, roles: ['ADMIN', 'EXAM_CELL'] },
   { to: '/admin/students', label: 'Students & CSV', icon: GraduationCap, roles: ['ADMIN', 'EXAM_CELL'] },

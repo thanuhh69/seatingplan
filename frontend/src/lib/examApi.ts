@@ -1,0 +1,178 @@
+import { apiFetch } from './api';
+import type { PaginatedResponse } from './adminApi';
+
+export type ExamType = 'MID1' | 'MID2' | 'SEMESTER' | 'SUPPLEMENTARY' | 'OTHER';
+export type ExamSession = 'FN' | 'AN';
+export type SubjectMode = 'SAME_SUBJECT' | 'DIFFERENT_SUBJECTS';
+export type FloorOrder = 'GROUND_UP' | 'TOP_DOWN' | 'CUSTOM';
+export type BenchDirection = 'FRONT_TO_BACK' | 'BACK_TO_FRONT';
+export type ColumnOrder = 'LEFT_TO_RIGHT' | 'RIGHT_TO_LEFT';
+
+export interface PriorityConfig {
+  floorOrder: FloorOrder;
+  benchDirection: BenchDirection;
+  columnOrder: ColumnOrder;
+  customRoomOrder: string[];
+}
+
+export interface ExamListItem {
+  id: string;
+  name: string;
+  type: ExamType;
+  date: string;
+  session: ExamSession;
+  startTime: string;
+  endTime: string;
+  subjectMode: SubjectMode;
+  academicYear: { id: string; name: string };
+  groups: Array<{
+    id: string;
+    yearOfStudy: number;
+    subjectCode: string;
+    subjectName: string;
+    branch: { code: string };
+    sections: Array<{ section: { name: string } }>;
+  }>;
+  _count: { rooms: number; plans: number };
+  plans: Array<{ id: string; version: number; status: string; publishedAt: string | null }>;
+}
+
+export interface ExamRoomStatus {
+  id: string;
+  name: string;
+  building: string;
+  floor: number;
+  type: 'NORMAL' | 'DRAWING_HALL';
+  numColumns: number;
+  benchesPerColumn: number[];
+  studentsPerBench: number;
+  totalBenches: number;
+  capacity: number;
+  isAvailable: boolean;
+  notes: string | null;
+  physicalCapacity: number;
+  effectivePerBench: number;
+  effectiveCapacity: number;
+  conflicts: string[];
+  warnings: string[];
+  hasBlockingConflict: boolean;
+  selected: boolean;
+  priorityOrder: number | null;
+  invigilatorId: string | null;
+  invigilator: { id: string; name: string; email: string; role: string } | null;
+}
+
+export interface ExamPlanSummary {
+  id: string;
+  version: number;
+  status: 'DRAFT' | 'APPROVED' | 'PUBLISHED' | 'SUPERSEDED';
+  approvedAt: string | null;
+  publishedAt: string | null;
+  priorityJson: PriorityConfig;
+  validationJson: {
+    valid: boolean;
+    checks: Array<{ id: number; name: string; passed: boolean; message: string }>;
+  } | null;
+  createdAt: string;
+  approvedBy: { id: string; name: string; email: string } | null;
+  publishedBy: { id: string; name: string; email: string } | null;
+  _count: { allocations: number; benchBlocks: number };
+}
+
+export interface ExamDetailResponse {
+  exam: {
+    id: string;
+    academicYearId: string;
+    academicYear: { id: string; name: string };
+    name: string;
+    type: ExamType;
+    date: string;
+    session: ExamSession;
+    startTime: string;
+    endTime: string;
+    subjectMode: SubjectMode;
+    createdAt: string;
+  };
+  groups: Array<{
+    id: string;
+    branchId: string;
+    branchCode: string;
+    branchName: string;
+    yearOfStudy: number;
+    sections: Array<{ id: string; name: string; yearOfStudy: number }>;
+    subjectCode: string;
+    subjectName: string;
+    totalCount: number;
+    detainedCount: number;
+    eligibleCount: number;
+    eligibleRegNos: string[];
+    detainedRegNos: string[];
+  }>;
+  eligibility: {
+    totalCount: number;
+    detainedCount: number;
+    eligibleCount: number;
+    detainedRegNos: string[];
+    eligibleRegNos: string[];
+  };
+  rooms: ExamRoomStatus[];
+  selectedRooms: ExamRoomStatus[];
+  capacitySummary: {
+    eligibleCount: number;
+    selectedRoomCount: number;
+    selectedPhysicalCapacity: number;
+    selectedEffectiveCapacity: number;
+    shortage: number;
+    selectedConflicts: string[];
+    canGenerate: boolean;
+  };
+  plans: ExamPlanSummary[];
+}
+
+export const fetchExams = (params: { page?: number; pageSize?: number; search?: string } = {}) => {
+  const qs = new URLSearchParams();
+  if (params.page) qs.set('page', String(params.page));
+  if (params.pageSize) qs.set('pageSize', String(params.pageSize));
+  if (params.search) qs.set('search', params.search);
+  const str = qs.toString();
+  return apiFetch<PaginatedResponse<ExamListItem>>(`/exams${str ? `?${str}` : ''}`);
+};
+
+export const fetchExamDetail = (id: string) =>
+  apiFetch<ExamDetailResponse>(`/exams/${id}`);
+
+export const createExam = (body: {
+  academicYearId: string;
+  name: string;
+  type: ExamType;
+  date: string;
+  session: ExamSession;
+  startTime: string;
+  endTime: string;
+  groups: Array<{
+    branchId: string;
+    yearOfStudy: number;
+    sectionIds: string[];
+    subjectCode: string;
+    subjectName: string;
+  }>;
+}) =>
+  apiFetch<ExamDetailResponse>('/exams', {
+    method: 'POST',
+    body: JSON.stringify(body)
+  });
+
+export const updateExamRooms = (
+  examId: string,
+  body: {
+    rooms: Array<{ roomId: string; invigilatorId?: string | null }>;
+    priority: PriorityConfig;
+  }
+) =>
+  apiFetch<ExamDetailResponse>(`/exams/${examId}/rooms`, {
+    method: 'PUT',
+    body: JSON.stringify(body)
+  });
+
+export const deleteExam = (examId: string) =>
+  apiFetch<void>(`/exams/${examId}`, { method: 'DELETE' });

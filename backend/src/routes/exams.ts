@@ -1,0 +1,631 @@
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { getPrisma } from '../db/prisma.js';
+import { authenticate, requireRoles } from '../auth/middleware.js';
+import {
+  buildPaginatedResult,
+  getPaginationSkipTake,
+  paginationQuerySchema
+} from '../lib/pagination.js';
+import { writeAuditLog } from '../lib/audit.js';
+import { calculateEffectiveRoomCapacity } from '../domain/capacity.js';
+import {
+  DEFAULT_PRIORITY_CONFIG,
+  detectSubjectMode,
+  priorityConfigSchema,
+  sortRoomsByPriority,
+  type PriorityConfig
+} from '../domain/examRules.js';
+
+const isoDate = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be in YYYY-MM-DD format');
+
+const timeStr = z
+  .string()
+  .regex(/^\d{2}:\d{2}$/, 'Time must be in HH:MM 24-hour format');
+
+const examGroupInputSchema = z.object({
+  branchId: z.string().min(1, 'Branch is required'),
+  yearOfStudy: z.coerce.number().int().min(1).max(6),
+  sectionIds: z.array(z.string().min(1)).min(1, 'Select at least one section per group'),
+  subjectCode: z.string().trim().min(2, 'Subject code is required').max(32),
+  subjectName: z.string().trim().min(2, 'Subject name is required').max(120)
+});
+
+const createExamSchema = z.object({
+  academicYearId: z.string().min(1, 'Academic year is required'),
+  name: z.string().trim().min(3, 'Exam name is required').max(150),
+  type: z.enum(['MID1', 'MID2', 'SEMESTER', 'SUPPLEMENTARY', 'OTHER']),
+  date: isoDate,
+  session: z.enum(['FN', 'AN']),
+  startTime: timeStr,
+  endTime: timeStr,
+  groups: z.array(examGroupInputSchema).min(1, 'Add at least one exam group')
+});
+
+const updateExamRoomsSchema = z.object({
+  rooms: z.array(
+    z.object({
+      roomId: z.string().min(1),
+      invigilatorId: z.string().min(1).optional().nullable()
+    })
+  ),
+  priority: priorityConfigSchema.default(DEFAULT_PRIORITY_CONFIG)
+});
+
+const examListQuerySchema = paginationQuerySchema.extend({
+  academicYearId: z.string().optional(),
+  type: z.enum(['MID1', 'MID2', 'SEMESTER', 'SUPPLEMENTARY', 'OTHER']).optional(),
+  session: z.enum(['FN', 'AN']).optional()
+});
+
+export async function computeExamDetailPayload(examId: string) {
+  const prisma = getPrisma();
+
+  const exam = await prisma.exam.findUnique({
+    where: { id: examId },
+    include: {
+      academicYear: { select: { id: true, name: true } },
+      groups: {
+        include: {
+          branch: { select: { id: true, code: true, name: true } },
+          sections: {
+            include: { section: { select: { id: true, name: true, yearOfStudy: true } } }
+          }
+        },
+        orderBy: [{ branch: { code: 'asc' } }, { yearOfStudy: 'asc' }, { subjectCode: 'asc' }]
+      },
+      rooms: {
+        include: {
+          room: true,
+          invigilator: { select: { id: true, name: true, email: true, role: true } }
+        },
+        orderBy: { priorityOrder: 'asc' }
+      },
+      plans: {
+        orderBy: { version: 'desc' },
+        select: {
+          id: true,
+          version: true,
+          status: true,
+          approvedAt: true,
+          publishedAt: true,
+          priorityJson: true,
+          validationJson: true,
+          createdAt: true,
+          approvedBy: { select: { id: true, name: true, email: true } },
+          publishedBy: { select: { id: true, name: true, email: true } },
+          _count: { select: { allocations: true, benchBlocks: true } }
+        }
+      }
+    }
+  });
+
+  if (!exam) return null;
+
+  // Collect all section IDs across all groups for a single batched student query (zero N+1)
+  const allSectionIds = Array.from(
+    new Set(exam.groups.flatMap((g) => g.sections.map((gs) => gs.sectionId)))
+  );
+
+  const [students, allClassrooms, sameSlotBookings] = await Promise.all([
+    allSectionIds.length > 0
+      ? prisma.student.findMany({
+          where: {
+            academicYearId: exam.academicYearId,
+            sectionId: { in: allSectionIds }
+          },
+          orderBy: { regNo: 'asc' },
+          select: {
+            id: true,
+            regNo: true,
+            name: true,
+            branchId: true,
+            sectionId: true,
+            yearOfStudy: true,
+            isActive: true,
+            detentions: {
+              where: { active: true },
+              select: { id: true, reason: true }
+            }
+          }
+        })
+      : Promise.resolve([]),
+    prisma.classroom.findMany({
+      orderBy: [{ floor: 'asc' }, { building: 'asc' }, { name: 'asc' }]
+    }),
+    prisma.examRoom.findMany({
+      where: {
+        examId: { not: exam.id },
+        exam: {
+          date: exam.date,
+          session: exam.session
+        }
+      },
+      select: {
+        roomId: true,
+        exam: { select: { id: true, name: true, type: true } }
+      }
+    })
+  ]);
+
+  // Map student -> group breakdown & deduplicated totals
+  const studentsBySection = new Map<string, typeof students>();
+  for (const st of students) {
+    const arr = studentsBySection.get(st.sectionId) ?? [];
+    arr.push(st);
+    studentsBySection.set(st.sectionId, arr);
+  }
+
+  const seenStudentIds = new Set<string>();
+  const allEligibleRegNos: string[] = [];
+  const allDetainedRegNos: string[] = [];
+
+  const groupSummaries = exam.groups.map((g) => {
+    const groupEligible: string[] = [];
+    const groupDetained: string[] = [];
+    const groupSeen = new Set<string>();
+
+    for (const gs of g.sections) {
+      const list = studentsBySection.get(gs.sectionId) ?? [];
+      for (const st of list) {
+        if (groupSeen.has(st.id)) continue;
+        groupSeen.add(st.id);
+
+        const ineligible = !st.isActive || st.detentions.length > 0;
+        if (ineligible) {
+          groupDetained.push(st.regNo);
+        } else {
+          groupEligible.push(st.regNo);
+        }
+
+        if (!seenStudentIds.has(st.id)) {
+          seenStudentIds.add(st.id);
+          if (ineligible) {
+            allDetainedRegNos.push(st.regNo);
+          } else {
+            allEligibleRegNos.push(st.regNo);
+          }
+        }
+      }
+    }
+
+    groupEligible.sort();
+    groupDetained.sort();
+
+    return {
+      id: g.id,
+      branchId: g.branchId,
+      branchCode: g.branch.code,
+      branchName: g.branch.name,
+      yearOfStudy: g.yearOfStudy,
+      sections: g.sections.map((gs) => gs.section),
+      subjectCode: g.subjectCode,
+      subjectName: g.subjectName,
+      totalCount: groupEligible.length + groupDetained.length,
+      detainedCount: groupDetained.length,
+      eligibleCount: groupEligible.length,
+      eligibleRegNos: groupEligible,
+      detainedRegNos: groupDetained
+    };
+  });
+
+  allEligibleRegNos.sort();
+  allDetainedRegNos.sort();
+
+  // Conflict lookup per classroom
+  const bookingConflictsByRoom = new Map<string, Array<{ examId: string; examName: string }>>();
+  for (const b of sameSlotBookings) {
+    const arr = bookingConflictsByRoom.get(b.roomId) ?? [];
+    arr.push({ examId: b.exam.id, examName: b.exam.name });
+    bookingConflictsByRoom.set(b.roomId, arr);
+  }
+
+  const selectedRoomMap = new Map(exam.rooms.map((er) => [er.roomId, er]));
+
+  const roomCatalog = allClassrooms.map((room) => {
+    const eff = calculateEffectiveRoomCapacity({
+      type: room.type,
+      benchesPerColumn: room.benchesPerColumn,
+      studentsPerBench: room.studentsPerBench,
+      subjectMode: exam.subjectMode
+    });
+
+    const conflicts: string[] = [];
+    const warnings: string[] = [];
+
+    if (!room.isAvailable) {
+      conflicts.push('Classroom is currently marked unavailable');
+    }
+    const bookings = bookingConflictsByRoom.get(room.id) ?? [];
+    for (const bk of bookings) {
+      conflicts.push(`Booked by "${bk.examName}" in the same date & session`);
+    }
+    if (room.type === 'DRAWING_HALL') {
+      warnings.push('Drawing Hall: strictly 1 student per bench');
+    }
+    if (room.notes) {
+      warnings.push(room.notes);
+    }
+
+    const selectedEntry = selectedRoomMap.get(room.id);
+
+    return {
+      ...room,
+      physicalCapacity: eff.physicalCapacity,
+      effectivePerBench: eff.effectivePerBench,
+      effectiveCapacity: eff.effectiveCapacity,
+      conflicts,
+      warnings,
+      hasBlockingConflict: conflicts.length > 0,
+      selected: Boolean(selectedEntry),
+      priorityOrder: selectedEntry?.priorityOrder ?? null,
+      invigilatorId: selectedEntry?.invigilatorId ?? null,
+      invigilator: selectedEntry?.invigilator ?? null
+    };
+  });
+
+  const selectedRoomsOrdered = roomCatalog
+    .filter((r) => r.selected)
+    .sort((a, b) => (a.priorityOrder ?? 9999) - (b.priorityOrder ?? 9999));
+
+  const selectedPhysicalCapacity = selectedRoomsOrdered.reduce(
+    (sum, r) => sum + r.physicalCapacity,
+    0
+  );
+  const selectedEffectiveCapacity = selectedRoomsOrdered.reduce(
+    (sum, r) => sum + r.effectiveCapacity,
+    0
+  );
+  const eligibleCount = allEligibleRegNos.length;
+  const shortage = Math.max(0, eligibleCount - selectedEffectiveCapacity);
+  const selectedConflicts = selectedRoomsOrdered.flatMap((r) =>
+    r.conflicts.map((c) => `${r.name}: ${c}`)
+  );
+
+  const canGenerate =
+    eligibleCount > 0 &&
+    selectedRoomsOrdered.length > 0 &&
+    shortage === 0 &&
+    selectedConflicts.length === 0;
+
+  return {
+    exam: {
+      id: exam.id,
+      academicYearId: exam.academicYearId,
+      academicYear: exam.academicYear,
+      name: exam.name,
+      type: exam.type,
+      date: exam.date,
+      session: exam.session,
+      startTime: exam.startTime,
+      endTime: exam.endTime,
+      subjectMode: exam.subjectMode,
+      createdAt: exam.createdAt
+    },
+    groups: groupSummaries,
+    eligibility: {
+      totalCount: eligibleCount + allDetainedRegNos.length,
+      detainedCount: allDetainedRegNos.length,
+      eligibleCount,
+      detainedRegNos: allDetainedRegNos,
+      eligibleRegNos: allEligibleRegNos
+    },
+    rooms: roomCatalog,
+    selectedRooms: selectedRoomsOrdered,
+    capacitySummary: {
+      eligibleCount,
+      selectedRoomCount: selectedRoomsOrdered.length,
+      selectedPhysicalCapacity,
+      selectedEffectiveCapacity,
+      shortage,
+      selectedConflicts,
+      canGenerate
+    },
+    plans: exam.plans
+  };
+}
+
+export async function examRoutes(app: FastifyInstance): Promise<void> {
+  app.get(
+    '/api/exams',
+    { preHandler: [authenticate, requireRoles('ADMIN', 'EXAM_CELL', 'FACULTY')] },
+    async (request, reply) => {
+      const { page, pageSize, search, academicYearId, type, session } =
+        examListQuerySchema.parse(request.query);
+      const prisma = getPrisma();
+
+      const where = {
+        ...(academicYearId ? { academicYearId } : {}),
+        ...(type ? { type } : {}),
+        ...(session ? { session } : {}),
+        ...(search
+          ? { name: { contains: search, mode: 'insensitive' as const } }
+          : {})
+      };
+
+      const { skip, take } = getPaginationSkipTake(page, pageSize);
+      const [items, total] = await Promise.all([
+        prisma.exam.findMany({
+          where,
+          orderBy: [{ date: 'desc' }, { session: 'asc' }, { createdAt: 'desc' }],
+          skip,
+          take,
+          include: {
+            academicYear: { select: { id: true, name: true } },
+            groups: {
+              include: {
+                branch: { select: { code: true } },
+                sections: { include: { section: { select: { name: true } } } }
+              }
+            },
+            _count: { select: { rooms: true, plans: true } },
+            plans: {
+              orderBy: { version: 'desc' },
+              take: 1,
+              select: { id: true, version: true, status: true, publishedAt: true }
+            }
+          }
+        }),
+        prisma.exam.count({ where })
+      ]);
+
+      return reply.send(buildPaginatedResult(items, total, page, pageSize));
+    }
+  );
+
+  app.post(
+    '/api/exams',
+    { preHandler: [authenticate, requireRoles('ADMIN', 'EXAM_CELL')] },
+    async (request, reply) => {
+      const body = createExamSchema.parse(request.body);
+      const prisma = getPrisma();
+
+      if (body.endTime <= body.startTime) {
+        return reply.code(400).send({
+          error: 'ValidationError',
+          message: 'End time must be after start time'
+        });
+      }
+
+      // Check for duplicate section across groups in the same exam
+      const seenSections = new Set<string>();
+      for (const g of body.groups) {
+        for (const sid of g.sectionIds) {
+          if (seenSections.has(sid)) {
+            return reply.code(400).send({
+              error: 'ValidationError',
+              message: 'A section cannot be assigned to multiple groups in the same exam'
+            });
+          }
+          seenSections.add(sid);
+        }
+      }
+
+      // Verify all sections belong to their declared branch, yearOfStudy, and academicYear in 1 query
+      const allSecIds = Array.from(seenSections);
+      const dbSections = await prisma.section.findMany({
+        where: { id: { in: allSecIds } },
+        include: { branch: { select: { id: true, academicYearId: true } } }
+      });
+      const secById = new Map(dbSections.map((s) => [s.id, s]));
+
+      for (const g of body.groups) {
+        for (const sid of g.sectionIds) {
+          const sec = secById.get(sid);
+          if (
+            !sec ||
+            sec.branchId !== g.branchId ||
+            sec.yearOfStudy !== g.yearOfStudy ||
+            sec.branch.academicYearId !== body.academicYearId
+          ) {
+            return reply.code(400).send({
+              error: 'ValidationError',
+              message: 'One or more sections do not match the declared branch, year of study, or academic year'
+            });
+          }
+        }
+      }
+
+      const subjectMode = detectSubjectMode(body.groups);
+
+      const created = await prisma.$transaction(async (tx) => {
+        const exam = await tx.exam.create({
+          data: {
+            academicYearId: body.academicYearId,
+            name: body.name,
+            type: body.type,
+            date: new Date(`${body.date}T00:00:00.000Z`),
+            session: body.session,
+            startTime: body.startTime,
+            endTime: body.endTime,
+            subjectMode,
+            createdById: request.authUser!.sub,
+            groups: {
+              create: body.groups.map((g) => ({
+                branchId: g.branchId,
+                yearOfStudy: g.yearOfStudy,
+                subjectCode: g.subjectCode.toUpperCase(),
+                subjectName: g.subjectName,
+                sections: {
+                  create: g.sectionIds.map((sectionId) => ({ sectionId }))
+                }
+              }))
+            }
+          }
+        });
+
+        await writeAuditLog(tx, {
+          actorUserId: request.authUser!.sub,
+          actorRole: request.authUser!.role,
+          action: 'EXAM_CREATE',
+          entityType: 'exam',
+          entityId: exam.id,
+          afterSummary: {
+            name: exam.name,
+            date: body.date,
+            session: exam.session,
+            subjectMode,
+            groupCount: body.groups.length
+          },
+          ipAddress: request.ip
+        });
+
+        return exam;
+      });
+
+      const detail = await computeExamDetailPayload(created.id);
+      return reply.code(201).send(detail);
+    }
+  );
+
+  app.get(
+    '/api/exams/:id',
+    { preHandler: [authenticate, requireRoles('ADMIN', 'EXAM_CELL', 'FACULTY')] },
+    async (request, reply) => {
+      const { id } = z.object({ id: z.string().min(1) }).parse(request.params);
+      const detail = await computeExamDetailPayload(id);
+      if (!detail) {
+        return reply.code(404).send({ error: 'NotFound', message: 'Exam not found' });
+      }
+      return reply.send(detail);
+    }
+  );
+
+  app.put(
+    '/api/exams/:id/rooms',
+    { preHandler: [authenticate, requireRoles('ADMIN', 'EXAM_CELL')] },
+    async (request, reply) => {
+      const { id } = z.object({ id: z.string().min(1) }).parse(request.params);
+      const body = updateExamRoomsSchema.parse(request.body);
+      const prisma = getPrisma();
+
+      const exam = await prisma.exam.findUnique({ where: { id } });
+      if (!exam) {
+        return reply.code(404).send({ error: 'NotFound', message: 'Exam not found' });
+      }
+
+      const uniqueRoomIds = Array.from(new Set(body.rooms.map((r) => r.roomId)));
+      const invigilatorByRoom = new Map(
+        body.rooms.map((r) => [r.roomId, r.invigilatorId ?? null])
+      );
+
+      // Load chosen classrooms and check same-date/session conflicts in 2 queries
+      const [classrooms, conflictingBookings] = await Promise.all([
+        uniqueRoomIds.length > 0
+          ? prisma.classroom.findMany({ where: { id: { in: uniqueRoomIds } } })
+          : Promise.resolve([]),
+        uniqueRoomIds.length > 0
+          ? prisma.examRoom.findMany({
+              where: {
+                roomId: { in: uniqueRoomIds },
+                examId: { not: exam.id },
+                exam: { date: exam.date, session: exam.session }
+              },
+              include: {
+                room: { select: { name: true } },
+                exam: { select: { name: true } }
+              }
+            })
+          : Promise.resolve([])
+      ]);
+
+      if (classrooms.length !== uniqueRoomIds.length) {
+        return reply.code(400).send({
+          error: 'ValidationError',
+          message: 'One or more selected classrooms do not exist'
+        });
+      }
+
+      const unavailable = classrooms.filter((c) => !c.isAvailable);
+      if (unavailable.length > 0) {
+        return reply.code(409).send({
+          error: 'RoomUnavailable',
+          message: `Unavailable classroom(s): ${unavailable.map((u) => u.name).join(', ')}`
+        });
+      }
+
+      if (conflictingBookings.length > 0) {
+        const msg = conflictingBookings
+          .map((c) => `${c.room.name} (booked by "${c.exam.name}")`)
+          .join('; ');
+        return reply.code(409).send({
+          error: 'RoomConflict',
+          message: `Room conflict on ${exam.date.toISOString().slice(0, 10)} ${exam.session}: ${msg}`
+        });
+      }
+
+      const priority: PriorityConfig = body.priority;
+      const sortedRooms = sortRoomsByPriority(classrooms, priority);
+
+      await prisma.$transaction(async (tx) => {
+        await tx.examRoom.deleteMany({ where: { examId: exam.id } });
+        if (sortedRooms.length > 0) {
+          await tx.examRoom.createMany({
+            data: sortedRooms.map((room, idx) => ({
+              examId: exam.id,
+              roomId: room.id,
+              priorityOrder: idx + 1,
+              invigilatorId: invigilatorByRoom.get(room.id) ?? null
+            }))
+          });
+        }
+
+        await writeAuditLog(tx, {
+          actorUserId: request.authUser!.sub,
+          actorRole: request.authUser!.role,
+          action: 'EXAM_ROOMS_UPDATE',
+          entityType: 'exam',
+          entityId: exam.id,
+          afterSummary: {
+            roomOrder: sortedRooms.map((r) => r.name),
+            priority
+          },
+          ipAddress: request.ip
+        });
+      });
+
+      const detail = await computeExamDetailPayload(exam.id);
+      return reply.send(detail);
+    }
+  );
+
+  app.delete(
+    '/api/exams/:id',
+    { preHandler: [authenticate, requireRoles('ADMIN', 'EXAM_CELL')] },
+    async (request, reply) => {
+      const { id } = z.object({ id: z.string().min(1) }).parse(request.params);
+      const prisma = getPrisma();
+
+      const exam = await prisma.exam.findUnique({
+        where: { id },
+        include: { plans: { where: { status: 'PUBLISHED' }, select: { id: true } } }
+      });
+      if (!exam) {
+        return reply.code(404).send({ error: 'NotFound', message: 'Exam not found' });
+      }
+      if (exam.plans.length > 0) {
+        return reply.code(409).send({
+          error: 'CannotDeletePublished',
+          message: 'Cannot delete an exam that already has a published seating plan'
+        });
+      }
+
+      await prisma.$transaction(async (tx) => {
+        await tx.exam.delete({ where: { id } });
+        await writeAuditLog(tx, {
+          actorUserId: request.authUser!.sub,
+          actorRole: request.authUser!.role,
+          action: 'EXAM_DELETE',
+          entityType: 'exam',
+          entityId: id,
+          beforeSummary: { name: exam.name },
+          ipAddress: request.ip
+        });
+      });
+
+      return reply.code(204).send();
+    }
+  );
+}
