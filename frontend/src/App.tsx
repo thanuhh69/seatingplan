@@ -2,9 +2,16 @@ import React from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { AppLayout } from './components/AppLayout';
 import { LoginPage } from './pages/LoginPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { StudentLookupPlaceholder } from './pages/StudentLookupPlaceholder';
+import { AcademicYearsPage } from './pages/admin/AcademicYearsPage';
+import { BranchesSectionsPage } from './pages/admin/BranchesSectionsPage';
+import { StudentsPage } from './pages/admin/StudentsPage';
+import { DetentionsPage } from './pages/admin/DetentionsPage';
+import { ClassroomsPage } from './pages/admin/ClassroomsPage';
+import { FacultyPage } from './pages/admin/FacultyPage';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -15,7 +22,13 @@ const queryClient = new QueryClient({
   }
 });
 
-function ProtectedRoute({ children }: { children: React.ReactNode }) {
+function ProtectedRoute({
+  children,
+  allowedRoles
+}: {
+  children: React.ReactNode;
+  allowedRoles?: Array<'ADMIN' | 'EXAM_CELL' | 'FACULTY'>;
+}) {
   const { user, loading } = useAuth();
 
   if (loading) {
@@ -30,7 +43,11 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
     return <Navigate to="/login" replace />;
   }
 
-  return <>{children}</>;
+  if (allowedRoles && !allowedRoles.includes(user.role)) {
+    return <Navigate to="/" replace />;
+  }
+
+  return <AppLayout>{children}</AppLayout>;
 }
 
 function PublicOnlyRoute({ children }: { children: React.ReactNode }) {
@@ -64,6 +81,54 @@ export function App() {
               element={
                 <ProtectedRoute>
                   <DashboardPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/admin/academic-years"
+              element={
+                <ProtectedRoute allowedRoles={['ADMIN', 'EXAM_CELL']}>
+                  <AcademicYearsPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/admin/branches"
+              element={
+                <ProtectedRoute allowedRoles={['ADMIN', 'EXAM_CELL']}>
+                  <BranchesSectionsPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/admin/students"
+              element={
+                <ProtectedRoute allowedRoles={['ADMIN', 'EXAM_CELL']}>
+                  <StudentsPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/admin/detentions"
+              element={
+                <ProtectedRoute allowedRoles={['ADMIN', 'EXAM_CELL']}>
+                  <DetentionsPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/admin/classrooms"
+              element={
+                <ProtectedRoute allowedRoles={['ADMIN', 'EXAM_CELL']}>
+                  <ClassroomsPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/admin/faculty"
+              element={
+                <ProtectedRoute allowedRoles={['ADMIN', 'EXAM_CELL']}>
+                  <FacultyPage />
                 </ProtectedRoute>
               }
             />

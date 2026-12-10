@@ -5,6 +5,13 @@ import { Prisma } from '@prisma/client';
 import { getEnv } from './config/env.js';
 import { healthRoutes } from './routes/health.js';
 import { authRoutes } from './routes/auth.js';
+import { academicYearRoutes } from './routes/admin/academicYears.js';
+import { branchRoutes } from './routes/admin/branches.js';
+import { sectionRoutes } from './routes/admin/sections.js';
+import { studentRoutes } from './routes/admin/students.js';
+import { detentionRoutes } from './routes/admin/detentions.js';
+import { classroomRoutes } from './routes/admin/classrooms.js';
+import { facultyRoutes } from './routes/admin/faculty.js';
 
 export function buildApp(): FastifyInstance {
   const env = getEnv();
@@ -64,6 +71,13 @@ export function buildApp(): FastifyInstance {
 
   app.register(healthRoutes);
   app.register(authRoutes);
+  app.register(academicYearRoutes);
+  app.register(branchRoutes);
+  app.register(sectionRoutes);
+  app.register(studentRoutes);
+  app.register(detentionRoutes);
+  app.register(classroomRoutes);
+  app.register(facultyRoutes);
 
   return app;
 }
