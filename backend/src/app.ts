@@ -15,8 +15,10 @@ import { facultyRoutes } from './routes/admin/faculty.js';
 import { examRoutes } from './routes/exams.js';
 import { planGenerationRoutes } from './routes/plans.js';
 import { layoutRoutes } from './routes/layout.js';
-import { publishRoutes } from './routes/publish.js';
+import { publishRoutes, registerPostPublishHook } from './routes/publish.js';
 import { reportRoutes } from './routes/reports.js';
+import { notificationRoutes } from './routes/notifications.js';
+import { dispatchPublishNotifications } from './services/notifications.js';
 
 export function buildApp(): FastifyInstance {
   const env = getEnv();
@@ -86,8 +88,11 @@ export function buildApp(): FastifyInstance {
   app.register(examRoutes);
   app.register(planGenerationRoutes);
   app.register(layoutRoutes);
+  registerPostPublishHook(dispatchPublishNotifications);
+
   app.register(publishRoutes);
   app.register(reportRoutes);
+  app.register(notificationRoutes);
 
   return app;
 }

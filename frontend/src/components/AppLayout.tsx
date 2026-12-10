@@ -9,6 +9,7 @@ import {
   Layers,
   LayoutDashboard,
   LogOut,
+  Mail,
   Menu,
   ShieldAlert,
   Users,
@@ -38,6 +39,7 @@ const NAV_ITEMS: NavItem[] = [
   { to: '/admin/detentions', label: 'Detained List', icon: ShieldAlert, roles: ['ADMIN', 'EXAM_CELL'] },
   { to: '/admin/classrooms', label: 'Classrooms', icon: Building2, roles: ['ADMIN', 'EXAM_CELL'] },
   { to: '/admin/faculty', label: 'Faculty', icon: Users, roles: ['ADMIN', 'EXAM_CELL'] },
+  { to: '/notifications', label: 'Email Logs', icon: Mail, roles: ['ADMIN', 'EXAM_CELL'] },
   { to: '/audit-logs', label: 'Audit Log', icon: History, roles: ['ADMIN', 'EXAM_CELL'] }
 ];
 

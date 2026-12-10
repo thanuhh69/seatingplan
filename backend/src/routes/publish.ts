@@ -20,7 +20,9 @@ export type PostPublishHook = (params: {
 const postPublishHooks: PostPublishHook[] = [];
 
 export function registerPostPublishHook(hook: PostPublishHook): void {
-  postPublishHooks.push(hook);
+  if (!postPublishHooks.includes(hook)) {
+    postPublishHooks.push(hook);
+  }
 }
 
 const confirmSchema = z.object({
