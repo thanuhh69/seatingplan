@@ -9,6 +9,7 @@ import {
 } from '../../lib/pagination.js';
 import { writeAuditLog } from '../../lib/audit.js';
 import { calculateClassroomCapacity } from '../../domain/capacity.js';
+import { detectPostPublishClassroomImpact } from '../../services/postPublishDetector.js';
 
 const classroomQuerySchema = paginationQuerySchema.extend({
   building: z.string().trim().optional(),
@@ -207,6 +208,11 @@ export async function classroomRoutes(app: FastifyInstance): Promise<void> {
         });
 
         return room;
+      });
+
+      await detectPostPublishClassroomImpact({
+        roomId: updated.id,
+        summary: `Classroom ${updated.name} configuration or availability changed (capacity: ${existing.capacity} -> ${updated.capacity}, available: ${updated.isAvailable}).`
       });
 
       return reply.send(updated);

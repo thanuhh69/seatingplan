@@ -12,6 +12,7 @@ import {
   parseAndValidateStudentCsv,
   type CsvSectionLookup
 } from '../../domain/studentCsv.js';
+import { detectPostPublishStudentImpact } from '../../services/postPublishDetector.js';
 
 const isoDate = z
   .string()
@@ -221,6 +222,13 @@ export async function studentRoutes(app: FastifyInstance): Promise<void> {
         return student;
       });
 
+      await detectPostPublishStudentImpact({
+        studentId: created.id,
+        sectionIds: [created.sectionId],
+        changeType: 'NEW_STUDENT_ADDED',
+        summary: `New student ${created.regNo} (${created.name}) was added to section ${created.section.name}.`
+      });
+
       return reply.code(201).send(created);
     }
   );
@@ -296,6 +304,18 @@ export async function studentRoutes(app: FastifyInstance): Promise<void> {
 
         return student;
       });
+
+      if (
+        existing.sectionId !== updated.sectionId ||
+        existing.isActive !== updated.isActive
+      ) {
+        await detectPostPublishStudentImpact({
+          studentId: updated.id,
+          sectionIds: [existing.sectionId, updated.sectionId],
+          changeType: 'STUDENT_SECTION_OR_STATUS_CHANGED',
+          summary: `Student ${updated.regNo} (${updated.name}) section or active status was updated.`
+        });
+      }
 
       return reply.send(updated);
     }
@@ -441,6 +461,12 @@ export async function studentRoutes(app: FastifyInstance): Promise<void> {
         });
 
         return result.count;
+      });
+
+      await detectPostPublishStudentImpact({
+        sectionIds: validRows.map((r) => r.sectionId!).filter(Boolean),
+        changeType: 'STUDENTS_BULK_IMPORTED',
+        summary: `${insertedCount} new student(s) were bulk-imported via CSV.`
       });
 
       return reply.code(201).send({

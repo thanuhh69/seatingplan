@@ -19,6 +19,7 @@ import { publishRoutes, registerPostPublishHook } from './routes/publish.js';
 import { reportRoutes } from './routes/reports.js';
 import { notificationRoutes } from './routes/notifications.js';
 import { publicLookupRoutes } from './routes/publicLookup.js';
+import { demoResetRoutes } from './routes/demoReset.js';
 import { dispatchPublishNotifications } from './services/notifications.js';
 
 export function buildApp(): FastifyInstance {
@@ -95,6 +96,7 @@ export function buildApp(): FastifyInstance {
   app.register(reportRoutes);
   app.register(notificationRoutes);
   app.register(publicLookupRoutes);
+  app.register(demoResetRoutes);
 
   return app;
 }

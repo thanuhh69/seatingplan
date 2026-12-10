@@ -8,6 +8,7 @@ import {
   paginationQuerySchema
 } from '../../lib/pagination.js';
 import { writeAuditLog } from '../../lib/audit.js';
+import { detectPostPublishStudentImpact } from '../../services/postPublishDetector.js';
 
 const isoDate = z
   .string()
@@ -164,6 +165,13 @@ export async function detentionRoutes(app: FastifyInstance): Promise<void> {
         return detention;
       });
 
+      await detectPostPublishStudentImpact({
+        studentId: student.id,
+        sectionIds: [student.sectionId],
+        changeType: 'DETENTION_ADDED',
+        summary: `Student ${student.regNo} (${student.name}) was added to the detained list (${body.reason}).`
+      });
+
       return reply.code(201).send(created);
     }
   );
@@ -179,7 +187,7 @@ export async function detentionRoutes(app: FastifyInstance): Promise<void> {
 
       const existing = await prisma.detention.findUnique({
         where: { id },
-        include: { student: { select: { regNo: true } } }
+        include: { student: { select: { id: true, regNo: true, name: true, sectionId: true } } }
       });
       if (!existing) {
         return reply.code(404).send({ error: 'NotFound', message: 'Detention record not found' });
@@ -219,6 +227,13 @@ export async function detentionRoutes(app: FastifyInstance): Promise<void> {
         });
 
         return detention;
+      });
+
+      await detectPostPublishStudentImpact({
+        studentId: existing.student.id,
+        sectionIds: [existing.student.sectionId],
+        changeType: 'DETENTION_RELEASED',
+        summary: `Student ${existing.student.regNo} (${existing.student.name}) was released from detention.`
       });
 
       return reply.send(updated);
