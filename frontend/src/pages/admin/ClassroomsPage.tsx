@@ -1,16 +1,54 @@
 import React, { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Building2, Edit2, Plus, Trash2, X } from 'lucide-react';
+import { Building2, Edit2, Plus, RotateCcw, Trash2, X } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import {
   createClassroom,
   deleteClassroom,
   fetchClassrooms,
   updateClassroom,
-  type ClassroomItem
+  type ClassroomItem,
+  type ClassroomTypeValue
 } from '../../lib/adminApi';
-import { ApiError } from '../../lib/api';
+import { formatApiError } from '../../lib/api';
 import { PaginationBar } from '../../components/PaginationBar';
+import { usePersistentState } from '../../hooks/usePersistentState';
+
+interface ClassroomDraft {
+  editingId: string | null;
+  name: string;
+  building: string;
+  floor: number;
+  type: ClassroomTypeValue;
+  benchesPerColumn: number[];
+  defaultRows: number;
+  studentsPerBench: number;
+  isAvailable: boolean;
+  notes: string;
+}
+
+const INITIAL_DRAFT: ClassroomDraft = {
+  editingId: null,
+  name: '',
+  building: 'Main Block',
+  floor: 0,
+  type: 'NORMAL',
+  benchesPerColumn: [6, 5, 7],
+  defaultRows: 6,
+  studentsPerBench: 2,
+  isAvailable: true,
+  notes: ''
+};
+
+function roomTypeBadge(type: ClassroomTypeValue): { label: string; cls: string } {
+  if (type === 'DRAWING_HALL') {
+    return { label: 'Drawing Hall', cls: 'bg-amber-50 text-amber-800 border border-amber-200' };
+  }
+  if (type === 'SEMINAR_HALL') {
+    return { label: 'Seminar Hall', cls: 'bg-purple-50 text-purple-800 border border-purple-200' };
+  }
+  return { label: 'Normal Classroom', cls: 'bg-slate-100 text-slate-700 border border-slate-200' };
+}
 
 export function ClassroomsPage() {
   const { user } = useAuth();
@@ -18,89 +56,124 @@ export function ClassroomsPage() {
   const queryClient = useQueryClient();
 
   const [page, setPage] = useState(1);
-  const [search, setSearch] = useState('');
-  const [editingId, setEditingId] = useState<string | null>(null);
-
-  // Form state
-  const [name, setName] = useState('');
-  const [building, setBuilding] = useState('Main Block');
-  const [floor, setFloor] = useState(0);
-  const [type, setType] = useState<'NORMAL' | 'DRAWING_HALL'>('NORMAL');
-  const [benchesPerColumn, setBenchesPerColumn] = useState<number[]>([6, 5, 7]);
-  const [defaultRows, setDefaultRows] = useState<number>(6);
-  const [studentsPerBench, setStudentsPerBench] = useState<number>(2);
-  const [isAvailable, setIsAvailable] = useState(true);
-  const [notes, setNotes] = useState('');
+  const [search, setSearch] = usePersistentState('classrooms_search', '');
+  const [filterType, setFilterType] = usePersistentState<string>('classrooms_filter_type', '');
+  const [draft, setDraft, resetDraft] = usePersistentState<ClassroomDraft>(
+    'classrooms_form_draft',
+    INITIAL_DRAFT
+  );
   const [formError, setFormError] = useState<string | null>(null);
 
+  const {
+    editingId,
+    name,
+    building,
+    floor,
+    type,
+    benchesPerColumn,
+    defaultRows,
+    studentsPerBench,
+    isAvailable,
+    notes
+  } = draft;
+
+  const patchDraft = (patch: Partial<ClassroomDraft>) =>
+    setDraft((prev) => ({ ...prev, ...patch }));
+
   const classroomsQuery = useQuery({
-    queryKey: ['classrooms', search, page],
-    queryFn: () => fetchClassrooms({ search: search || undefined, page, pageSize: 15 })
+    queryKey: ['classrooms', search, filterType, page],
+    queryFn: () =>
+      fetchClassrooms({
+        search: search || undefined,
+        type: (filterType as ClassroomTypeValue) || undefined,
+        page,
+        pageSize: 15
+      })
   });
 
   const effectiveSpb = type === 'DRAWING_HALL' ? 1 : studentsPerBench;
   const totalBenches = benchesPerColumn.reduce((sum, n) => sum + (Number.isFinite(n) ? n : 0), 0);
   const calculatedCapacity = totalBenches * effectiveSpb;
 
-  function resetForm() {
-    setEditingId(null);
-    setName('');
-    setBuilding('Main Block');
-    setFloor(0);
-    setType('NORMAL');
-    setBenchesPerColumn([6, 5, 7]);
-    setStudentsPerBench(2);
-    setIsAvailable(true);
-    setNotes('');
+  function startEdit(room: ClassroomItem) {
+    setDraft({
+      editingId: room.id,
+      name: room.name,
+      building: room.building,
+      floor: room.floor,
+      type: room.type,
+      benchesPerColumn: [...room.benchesPerColumn],
+      defaultRows: room.benchesPerColumn[0] ?? 6,
+      studentsPerBench: room.studentsPerBench,
+      isAvailable: room.isAvailable,
+      notes: room.notes ?? ''
+    });
     setFormError(null);
   }
 
-  function startEdit(room: ClassroomItem) {
-    setEditingId(room.id);
-    setName(room.name);
-    setBuilding(room.building);
-    setFloor(room.floor);
-    setType(room.type);
-    setBenchesPerColumn([...room.benchesPerColumn]);
-    setStudentsPerBench(room.studentsPerBench);
-    setIsAvailable(room.isAvailable);
-    setNotes(room.notes ?? '');
-    setFormError(null);
+  function handleTypeChange(next: ClassroomTypeValue) {
+    if (next === 'DRAWING_HALL') {
+      patchDraft({ type: next, studentsPerBench: 1 });
+    } else if (next === 'SEMINAR_HALL') {
+      patchDraft({
+        type: next,
+        studentsPerBench: studentsPerBench < 2 ? 3 : studentsPerBench,
+        benchesPerColumn:
+          benchesPerColumn.length < 5 ? [10, 10, 10, 10, 10, 10] : benchesPerColumn,
+        defaultRows: benchesPerColumn.length < 5 ? 10 : defaultRows
+      });
+    } else {
+      patchDraft({
+        type: next,
+        studentsPerBench: studentsPerBench === 2 || studentsPerBench === 3 ? studentsPerBench : 2
+      });
+    }
   }
 
   function handleNumColumnsChange(nextCount: number) {
-    const clamped = Math.max(1, Math.min(20, nextCount));
-    setBenchesPerColumn((prev) => {
-      if (clamped === prev.length) return prev;
-      if (clamped < prev.length) return prev.slice(0, clamped);
-      return [...prev, ...Array(clamped - prev.length).fill(defaultRows)];
+    const clamped = Math.max(1, Math.min(40, nextCount));
+    setDraft((prev) => {
+      if (clamped === prev.benchesPerColumn.length) return prev;
+      const nextCols =
+        clamped < prev.benchesPerColumn.length
+          ? prev.benchesPerColumn.slice(0, clamped)
+          : [
+              ...prev.benchesPerColumn,
+              ...Array(clamped - prev.benchesPerColumn.length).fill(prev.defaultRows)
+            ];
+      return { ...prev, benchesPerColumn: nextCols };
     });
   }
 
   function applyRowsToAllColumns(rows: number) {
-    const clamped = Math.max(1, Math.min(50, rows));
-    setDefaultRows(clamped);
-    setBenchesPerColumn((prev) => prev.map(() => clamped));
+    const clamped = Math.max(1, Math.min(100, rows));
+    setDraft((prev) => ({
+      ...prev,
+      defaultRows: clamped,
+      benchesPerColumn: prev.benchesPerColumn.map(() => clamped)
+    }));
   }
 
   const createMut = useMutation({
     mutationFn: createClassroom,
     onSuccess: () => {
-      resetForm();
+      resetDraft();
+      setFormError(null);
       void queryClient.invalidateQueries({ queryKey: ['classrooms'] });
       void queryClient.invalidateQueries({ queryKey: ['overview-stats'] });
     },
-    onError: (err) => setFormError(err instanceof ApiError ? err.message : 'Failed to save classroom')
+    onError: (err) => setFormError(formatApiError(err, 'Failed to save classroom'))
   });
 
   const updateMut = useMutation({
     mutationFn: ({ id, data }: { id: string; data: Parameters<typeof updateClassroom>[1] }) =>
       updateClassroom(id, data),
     onSuccess: () => {
-      resetForm();
+      resetDraft();
+      setFormError(null);
       void queryClient.invalidateQueries({ queryKey: ['classrooms'] });
     },
-    onError: (err) => setFormError(err instanceof ApiError ? err.message : 'Failed to update classroom')
+    onError: (err) => setFormError(formatApiError(err, 'Failed to update classroom'))
   });
 
   const deleteMut = useMutation({
@@ -109,15 +182,15 @@ export function ClassroomsPage() {
       void queryClient.invalidateQueries({ queryKey: ['classrooms'] });
       void queryClient.invalidateQueries({ queryKey: ['overview-stats'] });
     },
-    onError: (err) => setFormError(err instanceof ApiError ? err.message : 'Cannot delete classroom')
+    onError: (err) => setFormError(formatApiError(err, 'Cannot delete classroom'))
   });
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setFormError(null);
     const payload = {
-      name,
-      building,
+      name: name.trim(),
+      building: building.trim(),
       floor,
       type,
       benchesPerColumn,
@@ -136,9 +209,9 @@ export function ClassroomsPage() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-bold text-slate-900">Classrooms</h1>
+        <h1 className="text-2xl font-bold text-slate-900">Classrooms &amp; Examination Halls</h1>
         <p className="text-sm text-slate-600 mt-1">
-          Configure bench columns independently (e.g., 6, 5, 7). Total benches and capacity update automatically.
+          Configure Normal Classrooms, Drawing Halls, and large Seminar Halls with independent column and bench counts.
         </p>
       </div>
 
@@ -150,18 +223,19 @@ export function ClassroomsPage() {
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
               <Plus className="h-4 w-4 text-indigo-600" />
-              {editingId ? `Edit Classroom (${name})` : 'Add Classroom'}
+              {editingId ? `Edit Room (${name})` : 'Add Classroom / Hall'}
             </h2>
-            {editingId && (
-              <button
-                type="button"
-                onClick={resetForm}
-                className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-slate-700"
-              >
-                <X className="h-3.5 w-3.5" />
-                Cancel edit
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => {
+                resetDraft();
+                setFormError(null);
+              }}
+              className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-slate-700"
+            >
+              {editingId ? <X className="h-3.5 w-3.5" /> : <RotateCcw className="h-3.5 w-3.5" />}
+              {editingId ? 'Cancel edit' : 'Reset form'}
+            </button>
           </div>
 
           {formError && (
@@ -172,13 +246,13 @@ export function ClassroomsPage() {
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Room Name</label>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Room / Hall Name</label>
               <input
                 type="text"
                 required
-                placeholder="A-101"
+                placeholder="A-101 or Seminar Hall 1"
                 value={name}
-                onChange={(e) => setName(e.target.value)}
+                onChange={(e) => patchDraft({ name: e.target.value })}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
             </div>
@@ -188,7 +262,7 @@ export function ClassroomsPage() {
                 type="text"
                 required
                 value={building}
-                onChange={(e) => setBuilding(e.target.value)}
+                onChange={(e) => patchDraft({ building: e.target.value })}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
             </div>
@@ -200,27 +274,20 @@ export function ClassroomsPage() {
                 min={-2}
                 max={30}
                 value={floor}
-                onChange={(e) => setFloor(Number(e.target.value))}
+                onChange={(e) => patchDraft({ floor: Number(e.target.value) })}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Room Type</label>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Hall Type</label>
               <select
                 value={type}
-                onChange={(e) => {
-                  const next = e.target.value as 'NORMAL' | 'DRAWING_HALL';
-                  setType(next);
-                  if (next === 'DRAWING_HALL') {
-                    setStudentsPerBench(1);
-                  } else if (studentsPerBench === 1) {
-                    setStudentsPerBench(2);
-                  }
-                }}
+                onChange={(e) => handleTypeChange(e.target.value as ClassroomTypeValue)}
                 className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
               >
                 <option value="NORMAL">Normal Classroom</option>
-                <option value="DRAWING_HALL">Drawing Hall (1/bench)</option>
+                <option value="DRAWING_HALL">Drawing Hall</option>
+                <option value="SEMINAR_HALL">Seminar Hall (Large)</option>
               </select>
             </div>
             <div>
@@ -231,13 +298,25 @@ export function ClassroomsPage() {
                 <input
                   type="text"
                   disabled
-                  value="1 (Fixed for Drawing Hall)"
+                  value="1 (Drawing Hall)"
                   className="w-full rounded-lg border border-slate-200 bg-slate-100 px-3 py-2 text-sm text-slate-600"
                 />
+              ) : type === 'SEMINAR_HALL' ? (
+                <select
+                  value={studentsPerBench}
+                  onChange={(e) => patchDraft({ studentsPerBench: Number(e.target.value) })}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                >
+                  {[1, 2, 3, 4, 5, 6].map((n) => (
+                    <option key={n} value={n}>
+                      {n} per bench
+                    </option>
+                  ))}
+                </select>
               ) : (
                 <select
                   value={studentsPerBench}
-                  onChange={(e) => setStudentsPerBench(Number(e.target.value))}
+                  onChange={(e) => patchDraft({ studentsPerBench: Number(e.target.value) })}
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
                 >
                   <option value={2}>2 per bench</option>
@@ -252,11 +331,11 @@ export function ClassroomsPage() {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-4">
                 <div className="flex items-center gap-2">
-                  <label className="text-xs font-semibold text-slate-700">Number of Columns:</label>
+                  <label className="text-xs font-semibold text-slate-700">Columns (up to 40):</label>
                   <input
                     type="number"
                     min={1}
-                    max={20}
+                    max={40}
                     value={benchesPerColumn.length}
                     onChange={(e) => handleNumColumnsChange(Number(e.target.value))}
                     className="w-20 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm"
@@ -264,12 +343,12 @@ export function ClassroomsPage() {
                 </div>
                 <div className="flex items-center gap-2">
                   <label className="text-xs font-semibold text-slate-700">
-                    Number of Rows (per column):
+                    Rows / Benches per column (up to 100):
                   </label>
                   <input
                     type="number"
                     min={1}
-                    max={50}
+                    max={100}
                     value={defaultRows}
                     onChange={(e) => applyRowsToAllColumns(Number(e.target.value))}
                     className="w-20 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm"
@@ -293,25 +372,28 @@ export function ClassroomsPage() {
 
             <div>
               <p className="text-xs text-slate-500 mb-2">
-                Adjust rows (benches) independently per column if columns have unequal lengths:
+                Adjust benches independently per column if columns have unequal lengths:
               </p>
               <div className="flex flex-wrap gap-3">
                 {benchesPerColumn.map((count, idx) => (
                   <div key={idx} className="bg-white border border-slate-200 rounded-lg p-2.5 w-28">
                     <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                      Col {idx + 1} Rows
+                      Col {idx + 1} Benches
                     </label>
                     <input
                       type="number"
                       min={1}
-                      max={50}
+                      max={100}
                       required
                       value={count}
                       onChange={(e) => {
-                        const val = Math.max(1, Number(e.target.value));
-                        setBenchesPerColumn((prev) =>
-                          prev.map((c, i) => (i === idx ? val : c))
-                        );
+                        const val = Math.max(1, Math.min(100, Number(e.target.value)));
+                        setDraft((prev) => ({
+                          ...prev,
+                          benchesPerColumn: prev.benchesPerColumn.map((c, i) =>
+                            i === idx ? val : c
+                          )
+                        }));
                       }}
                       className="w-full rounded border border-slate-300 px-2 py-1 text-sm font-semibold text-center"
                     />
@@ -328,10 +410,10 @@ export function ClassroomsPage() {
               <div
                 className="grid gap-3 min-w-max"
                 style={{
-                  gridTemplateColumns: `repeat(${benchesPerColumn.length}, minmax(84px, 1fr))`
+                  gridTemplateColumns: `repeat(${Math.min(benchesPerColumn.length, 12)}, minmax(84px, 1fr))`
                 }}
               >
-                {benchesPerColumn.map((rows, cIdx) => (
+                {benchesPerColumn.slice(0, 12).map((rows, cIdx) => (
                   <div key={cIdx} className="space-y-1">
                     <div className="text-[10px] font-semibold text-center text-slate-500">
                       Col {cIdx + 1} ({rows} rows)
@@ -361,6 +443,11 @@ export function ClassroomsPage() {
                   </div>
                 ))}
               </div>
+              {benchesPerColumn.length > 12 && (
+                <p className="text-[11px] text-center text-slate-500 mt-2">
+                  Showing first 12 of {benchesPerColumn.length} columns in preview.
+                </p>
+              )}
             </div>
           </div>
 
@@ -370,16 +457,16 @@ export function ClassroomsPage() {
                 <input
                   type="checkbox"
                   checked={isAvailable}
-                  onChange={(e) => setIsAvailable(e.target.checked)}
+                  onChange={(e) => patchDraft({ isAvailable: e.target.checked })}
                   className="rounded border-slate-300 text-indigo-600"
                 />
                 Available for exams
               </label>
               <input
                 type="text"
-                placeholder="Optional notes (e.g., Lab restrictions)"
+                placeholder="Optional notes (e.g., Projector hall, Lab restrictions)"
                 value={notes}
-                onChange={(e) => setNotes(e.target.value)}
+                onChange={(e) => patchDraft({ notes: e.target.value })}
                 className="flex-1 rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
               />
             </div>
@@ -389,14 +476,14 @@ export function ClassroomsPage() {
               disabled={createMut.isPending || updateMut.isPending}
               className="rounded-lg bg-indigo-600 px-5 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
             >
-              {editingId ? 'Update Classroom' : 'Save Classroom'}
+              {editingId ? 'Update Hall' : 'Save Hall'}
             </button>
           </div>
         </form>
       )}
 
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-        <div className="p-4 border-b border-slate-200">
+        <div className="p-4 border-b border-slate-200 flex flex-wrap gap-3">
           <input
             type="text"
             placeholder="Filter by room name or building..."
@@ -407,6 +494,19 @@ export function ClassroomsPage() {
             }}
             className="w-full max-w-sm rounded-lg border border-slate-300 px-3 py-2 text-sm"
           />
+          <select
+            value={filterType}
+            onChange={(e) => {
+              setFilterType(e.target.value);
+              setPage(1);
+            }}
+            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+          >
+            <option value="">All Hall Types</option>
+            <option value="NORMAL">Normal Classroom</option>
+            <option value="DRAWING_HALL">Drawing Hall</option>
+            <option value="SEMINAR_HALL">Seminar Hall</option>
+          </select>
         </div>
 
         {classroomsQuery.isLoading ? (
@@ -433,62 +533,59 @@ export function ClassroomsPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
-                  {classroomsQuery.data?.items.map((room) => (
-                    <tr key={room.id} className="hover:bg-slate-50/70">
-                      <td className="px-4 py-3 font-semibold text-slate-900">{room.name}</td>
-                      <td className="px-4 py-3 text-slate-600">
-                        {room.building}, Floor {room.floor}
-                      </td>
-                      <td className="px-4 py-3">
-                        <span
-                          className={`inline-flex px-2 py-0.5 rounded-full text-xs font-medium ${
-                            room.type === 'DRAWING_HALL'
-                              ? 'bg-amber-50 text-amber-800'
-                              : 'bg-slate-100 text-slate-700'
-                          }`}
-                        >
-                          {room.type === 'DRAWING_HALL' ? 'Drawing Hall' : 'Normal'}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3 font-mono text-xs text-slate-700">
-                        {room.numColumns} cols · Rows [{room.benchesPerColumn.join(', ')}] ×{' '}
-                        {room.studentsPerBench}/bench
-                      </td>
-                      <td className="px-4 py-3 font-medium">{room.totalBenches}</td>
-                      <td className="px-4 py-3 font-semibold text-indigo-700">{room.capacity}</td>
-                      <td className="px-4 py-3">
-                        <span
-                          className={`inline-flex px-2 py-0.5 rounded-full text-xs font-medium ${
-                            room.isAvailable
-                              ? 'bg-emerald-50 text-emerald-700'
-                              : 'bg-red-50 text-red-700'
-                          }`}
-                        >
-                          {room.isAvailable ? 'Available' : 'Unavailable'}
-                        </span>
-                      </td>
-                      {isAdmin && (
-                        <td className="px-4 py-3 text-right whitespace-nowrap space-x-2">
-                          <button
-                            type="button"
-                            onClick={() => startEdit(room)}
-                            className="p-1 text-slate-500 hover:text-indigo-600 rounded"
-                            title="Edit classroom"
-                          >
-                            <Edit2 className="h-4 w-4 inline" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => deleteMut.mutate(room.id)}
-                            className="p-1 text-slate-400 hover:text-red-600 rounded"
-                            title="Delete classroom"
-                          >
-                            <Trash2 className="h-4 w-4 inline" />
-                          </button>
+                  {classroomsQuery.data?.items.map((room) => {
+                    const badge = roomTypeBadge(room.type);
+                    return (
+                      <tr key={room.id} className="hover:bg-slate-50/70">
+                        <td className="px-4 py-3 font-semibold text-slate-900">{room.name}</td>
+                        <td className="px-4 py-3 text-slate-600">
+                          {room.building}, Floor {room.floor}
                         </td>
-                      )}
-                    </tr>
-                  ))}
+                        <td className="px-4 py-3">
+                          <span className={`inline-flex px-2 py-0.5 rounded-full text-xs font-medium ${badge.cls}`}>
+                            {badge.label}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 font-mono text-xs text-slate-700">
+                          {room.numColumns} cols · Rows [{room.benchesPerColumn.join(', ')}] ×{' '}
+                          {room.studentsPerBench}/bench
+                        </td>
+                        <td className="px-4 py-3 font-medium">{room.totalBenches}</td>
+                        <td className="px-4 py-3 font-semibold text-indigo-700">{room.capacity}</td>
+                        <td className="px-4 py-3">
+                          <span
+                            className={`inline-flex px-2 py-0.5 rounded-full text-xs font-medium ${
+                              room.isAvailable
+                                ? 'bg-emerald-50 text-emerald-700'
+                                : 'bg-red-50 text-red-700'
+                            }`}
+                          >
+                            {room.isAvailable ? 'Available' : 'Unavailable'}
+                          </span>
+                        </td>
+                        {isAdmin && (
+                          <td className="px-4 py-3 text-right whitespace-nowrap space-x-2">
+                            <button
+                              type="button"
+                              onClick={() => startEdit(room)}
+                              className="p-1 text-slate-500 hover:text-indigo-600 rounded"
+                              title="Edit classroom"
+                            >
+                              <Edit2 className="h-4 w-4 inline" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => deleteMut.mutate(room.id)}
+                              className="p-1 text-slate-400 hover:text-red-600 rounded"
+                              title="Delete classroom"
+                            >
+                              <Trash2 className="h-4 w-4 inline" />
+                            </button>
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

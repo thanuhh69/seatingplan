@@ -41,7 +41,7 @@ export interface PlanOverviewResponse {
     name: string;
     building: string;
     floor: number;
-    type: 'NORMAL' | 'DRAWING_HALL';
+    type: 'NORMAL' | 'DRAWING_HALL' | 'SEMINAR_HALL';
     numColumns: number;
     benchesPerColumn: number[];
     studentsPerBench: number;
@@ -100,7 +100,7 @@ export interface RoomLayoutResponse {
     name: string;
     building: string;
     floor: number;
-    type: 'NORMAL' | 'DRAWING_HALL';
+    type: 'NORMAL' | 'DRAWING_HALL' | 'SEMINAR_HALL';
     effectivePerBench: number;
     studentsPerBench: number;
     totalBenches: number;

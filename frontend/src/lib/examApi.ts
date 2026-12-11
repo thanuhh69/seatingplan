@@ -42,7 +42,7 @@ export interface ExamRoomStatus {
   name: string;
   building: string;
   floor: number;
-  type: 'NORMAL' | 'DRAWING_HALL';
+  type: 'NORMAL' | 'DRAWING_HALL' | 'SEMINAR_HALL';
   numColumns: number;
   benchesPerColumn: number[];
   studentsPerBench: number;
@@ -152,6 +152,7 @@ export const createExam = (body: {
   groups: Array<{
     branchId: string;
     yearOfStudy: number;
+    allSections?: boolean;
     sectionIds: string[];
     subjectCode: string;
     subjectName: string;

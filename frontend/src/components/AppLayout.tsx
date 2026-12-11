@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { NavLink } from 'react-router-dom';
+import { NavLink, useLocation } from 'react-router-dom';
+import { useScrollRestoration } from '../hooks/usePersistentState';
 import {
   Armchair,
   Building2,
@@ -48,6 +49,8 @@ const NAV_ITEMS: NavItem[] = [
 export function AppLayout({ children }: { children: React.ReactNode }) {
   const { user, logout } = useAuth();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const location = useLocation();
+  useScrollRestoration(location.pathname);
 
   const visibleNav = NAV_ITEMS.filter((item) => user && item.roles.includes(user.role));
 

@@ -10,6 +10,7 @@ import {
 import { writeAuditLog } from '../../lib/audit.js';
 import {
   parseAndValidateStudentCsv,
+  parseExcelBufferToCsvText,
   type CsvSectionLookup
 } from '../../domain/studentCsv.js';
 import { detectPostPublishStudentImpact } from '../../services/postPublishDetector.js';
@@ -62,14 +63,54 @@ const updateStudentSchema = z.object({
   isActive: z.boolean().optional()
 });
 
-const csvImportPreviewSchema = z.object({
-  academicYearId: z.string().min(1, 'Academic year is required'),
-  csvText: z.string().min(1, 'CSV content is required')
-});
+const csvImportPreviewSchema = z
+  .object({
+    academicYearId: z.string().min(1, 'Academic year is required'),
+    csvText: z.string().optional(),
+    fileBase64: z.string().optional(),
+    fileName: z.string().optional()
+  })
+  .refine(
+    (v) => Boolean(v.csvText?.trim() || v.fileBase64?.trim()),
+    'Provide either CSV text or an uploaded CSV/Excel file'
+  );
 
-const csvImportCommitSchema = csvImportPreviewSchema.extend({
-  skipErrors: z.boolean().optional().default(false)
-});
+const csvImportCommitSchema = z
+  .object({
+    academicYearId: z.string().min(1, 'Academic year is required'),
+    csvText: z.string().optional(),
+    fileBase64: z.string().optional(),
+    fileName: z.string().optional(),
+    skipErrors: z.boolean().optional().default(false)
+  })
+  .refine(
+    (v) => Boolean(v.csvText?.trim() || v.fileBase64?.trim()),
+    'Provide either CSV text or an uploaded CSV/Excel file'
+  );
+
+async function resolveImportCsvText(body: {
+  csvText?: string;
+  fileBase64?: string;
+  fileName?: string;
+}): Promise<string> {
+  if (body.fileBase64 && body.fileBase64.trim()) {
+    const cleanBase64 = body.fileBase64.includes(',')
+      ? body.fileBase64.split(',').pop()!
+      : body.fileBase64;
+    const buf = Buffer.from(cleanBase64, 'base64');
+    const lowerName = (body.fileName ?? '').toLowerCase();
+    if (lowerName.endsWith('.xlsx')) {
+      return parseExcelBufferToCsvText(buf);
+    }
+    if (lowerName.endsWith('.xls')) {
+      throw new Error(
+        'Legacy .xls binary format is not supported. Please save as .xlsx or .csv and re-upload.'
+      );
+    }
+    return buf.toString('utf8');
+  }
+  return body.csvText ?? '';
+}
 
 async function loadCsvContext(academicYearId: string): Promise<{
   sectionLookups: CsvSectionLookup[];
@@ -366,8 +407,9 @@ export async function studentRoutes(app: FastifyInstance): Promise<void> {
 
       const { sectionLookups, existingRegNos } = await loadCsvContext(body.academicYearId);
       try {
+        const csvText = await resolveImportCsvText(body);
         const preview = parseAndValidateStudentCsv(
-          body.csvText,
+          csvText,
           sectionLookups,
           existingRegNos
         );
@@ -375,7 +417,7 @@ export async function studentRoutes(app: FastifyInstance): Promise<void> {
       } catch (err) {
         return reply.code(400).send({
           error: 'CsvParseError',
-          message: err instanceof Error ? err.message : 'Unable to parse CSV'
+          message: err instanceof Error ? err.message : 'Unable to parse student file'
         });
       }
     }
@@ -398,15 +440,16 @@ export async function studentRoutes(app: FastifyInstance): Promise<void> {
       const { sectionLookups, existingRegNos } = await loadCsvContext(body.academicYearId);
       let preview;
       try {
+        const csvText = await resolveImportCsvText(body);
         preview = parseAndValidateStudentCsv(
-          body.csvText,
+          csvText,
           sectionLookups,
           existingRegNos
         );
       } catch (err) {
         return reply.code(400).send({
           error: 'CsvParseError',
-          message: err instanceof Error ? err.message : 'Unable to parse CSV'
+          message: err instanceof Error ? err.message : 'Unable to parse student file'
         });
       }
 
@@ -469,10 +512,31 @@ export async function studentRoutes(app: FastifyInstance): Promise<void> {
         summary: `${insertedCount} new student(s) were bulk-imported via CSV.`
       });
 
+      // Verify imported records exist in DB against uploaded register numbers
+      const importedRegNos = validRows.map((r) => r.regNo);
+      const verifiedCount = await prisma.student.count({
+        where: {
+          academicYearId: body.academicYearId,
+          regNo: { in: importedRegNos }
+        }
+      });
+
+      const failedRows = preview.rows
+        .filter((r) => r.errors.length > 0)
+        .map((r) => ({
+          rowNumber: r.rowNumber,
+          regNo: r.regNo,
+          name: r.name,
+          errors: r.errors
+        }));
+
       return reply.code(201).send({
         insertedCount,
+        verifiedCount,
         skippedErrorRows: preview.errorCount,
-        totalRows: preview.totalRows
+        duplicateCount: preview.duplicateCount,
+        totalRows: preview.totalRows,
+        failedRows
       });
     }
   );

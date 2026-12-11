@@ -230,4 +230,83 @@ describe('Phase 3 Exam Creation, Eligibility, Conflicts & Priority APIs', () => 
     expect(conflictPut.statusCode).toBe(409);
     expect(conflictPut.json().error).toBe('RoomConflict');
   });
+
+  it('supports All Sections selection, HH:MM:SS time inputs, pageSize=500 section fetch, and descriptive validation errors', async () => {
+    const prisma = getPrisma();
+    const year = await prisma.academicYear.findFirstOrThrow({ where: { isActive: true } });
+    const cse = await prisma.branch.findFirstOrThrow({
+      where: { academicYearId: year.id, code: 'CSE' },
+      include: { sections: true }
+    });
+    const cseY2Count = cse.sections.filter((s) => s.yearOfStudy === 2).length;
+
+    // 1. Sections dropdown query with pageSize=500 must succeed
+    const secRes = await app.inject({
+      method: 'GET',
+      url: `/api/admin/sections?academicYearId=${year.id}&page=1&pageSize=500`,
+      headers: { authorization: `Bearer ${examCellToken}` }
+    });
+    expect(secRes.statusCode).toBe(200);
+    expect(secRes.json().items.length).toBeGreaterThanOrEqual(cseY2Count);
+
+    // 2. Creating exam with allSections=true automatically includes all CSE Year 2 sections
+    const allSecExamRes = await app.inject({
+      method: 'POST',
+      url: '/api/exams',
+      headers: { authorization: `Bearer ${examCellToken}` },
+      payload: {
+        academicYearId: year.id,
+        name: 'All Sections Test Exam',
+        type: 'MID2',
+        date: '2026-11-25',
+        session: 'AN',
+        startTime: '14:00:00',
+        endTime: '16:30:00',
+        groups: [
+          {
+            branchId: cse.id,
+            yearOfStudy: 2,
+            allSections: true,
+            sectionIds: [],
+            subjectCode: 'CS299',
+            subjectName: 'Software Engineering'
+          }
+        ]
+      }
+    });
+    expect(allSecExamRes.statusCode).toBe(201);
+    const created = allSecExamRes.json();
+    createdExamIds.push(created.exam.id);
+    expect(created.exam.startTime).toBe('14:00');
+    expect(created.exam.endTime).toBe('16:30');
+    expect(created.groups[0].sections.length).toBe(cseY2Count);
+
+    // 3. Invalid payload returns specific field message instead of generic "Invalid request input"
+    const badRes = await app.inject({
+      method: 'POST',
+      url: '/api/exams',
+      headers: { authorization: `Bearer ${examCellToken}` },
+      payload: {
+        academicYearId: year.id,
+        name: 'Bad Group Exam',
+        type: 'MID1',
+        date: '2026-11-26',
+        session: 'FN',
+        startTime: '09:30',
+        endTime: '11:30',
+        groups: [
+          {
+            branchId: cse.id,
+            yearOfStudy: 2,
+            allSections: false,
+            sectionIds: [],
+            subjectCode: 'CS299',
+            subjectName: 'Software Engineering'
+          }
+        ]
+      }
+    });
+    expect(badRes.statusCode).toBe(400);
+    expect(badRes.json().message).toContain('Select at least one section');
+  });
 });

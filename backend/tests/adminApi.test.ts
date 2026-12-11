@@ -191,11 +191,13 @@ describe('Phase 2 Admin Setup APIs', () => {
       payload: { academicYearId: activeYearId, csvText, skipErrors: true }
     });
     expect(commitRes.statusCode).toBe(201);
-    expect(commitRes.json()).toEqual({
+    expect(commitRes.json()).toMatchObject({
       insertedCount: 2,
+      verifiedCount: 2,
       skippedErrorRows: 2,
       totalRows: 4
     });
+    expect(commitRes.json().failedRows).toHaveLength(2);
 
     // Verify they exist and can be detained with history preserved on release
     const listRes = await app.inject({

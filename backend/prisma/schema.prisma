@@ -22,6 +22,7 @@ enum FacultyRole {
 enum ClassroomType {
   NORMAL
   DRAWING_HALL
+  SEMINAR_HALL
 }
 
 enum ExamType {

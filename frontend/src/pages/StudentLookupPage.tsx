@@ -32,7 +32,7 @@ interface LookupSeat {
   bench: number;
   seat: number;
   roomLayout: {
-    type: 'NORMAL' | 'DRAWING_HALL';
+    type: 'NORMAL' | 'DRAWING_HALL' | 'SEMINAR_HALL';
     numColumns: number;
     benchesPerColumn: number[];
     seatsPerBench: number;

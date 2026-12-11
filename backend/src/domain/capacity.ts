@@ -1,16 +1,16 @@
 import { z } from 'zod';
 
-export type ClassroomTypeValue = 'NORMAL' | 'DRAWING_HALL';
+export type ClassroomTypeValue = 'NORMAL' | 'DRAWING_HALL' | 'SEMINAR_HALL';
 export type SubjectModeValue = 'SAME_SUBJECT' | 'DIFFERENT_SUBJECTS';
 
 export const classroomConfigSchema = z
   .object({
-    type: z.enum(['NORMAL', 'DRAWING_HALL']),
+    type: z.enum(['NORMAL', 'DRAWING_HALL', 'SEMINAR_HALL']),
     benchesPerColumn: z
-      .array(z.number().int().positive('Each column must have at least 1 bench'))
+      .array(z.number().int().positive('Each column must have at least 1 bench').max(100, 'At most 100 benches per column are allowed'))
       .min(1, 'At least 1 bench column is required')
-      .max(20, 'At most 20 bench columns are allowed'),
-    studentsPerBench: z.number().int().min(1).max(3)
+      .max(40, 'At most 40 bench columns are allowed'),
+    studentsPerBench: z.number().int().min(1).max(6)
   })
   .superRefine((val, ctx) => {
     if (val.type === 'DRAWING_HALL' && val.studentsPerBench !== 1) {

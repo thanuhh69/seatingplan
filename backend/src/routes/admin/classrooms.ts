@@ -13,7 +13,7 @@ import { detectPostPublishClassroomImpact } from '../../services/postPublishDete
 
 const classroomQuerySchema = paginationQuerySchema.extend({
   building: z.string().trim().optional(),
-  type: z.enum(['NORMAL', 'DRAWING_HALL']).optional(),
+  type: z.enum(['NORMAL', 'DRAWING_HALL', 'SEMINAR_HALL']).optional(),
   isAvailable: z
     .enum(['true', 'false'])
     .optional()
@@ -24,12 +24,12 @@ const createClassroomSchema = z.object({
   name: z.string().trim().min(2, 'Classroom name is required').max(40),
   building: z.string().trim().min(2, 'Building is required').max(80),
   floor: z.coerce.number().int().min(-2).max(30),
-  type: z.enum(['NORMAL', 'DRAWING_HALL']),
+  type: z.enum(['NORMAL', 'DRAWING_HALL', 'SEMINAR_HALL']),
   benchesPerColumn: z
-    .array(z.coerce.number().int().positive('Each column must have at least 1 bench'))
+    .array(z.coerce.number().int().positive('Each column must have at least 1 bench').max(100))
     .min(1, 'At least 1 column is required')
-    .max(20),
-  studentsPerBench: z.coerce.number().int().min(1).max(3),
+    .max(40),
+  studentsPerBench: z.coerce.number().int().min(1).max(6),
   isAvailable: z.boolean().optional().default(true),
   notes: z.string().trim().max(300).optional().nullable()
 });
@@ -38,13 +38,13 @@ const updateClassroomSchema = z.object({
   name: z.string().trim().min(2).max(40).optional(),
   building: z.string().trim().min(2).max(80).optional(),
   floor: z.coerce.number().int().min(-2).max(30).optional(),
-  type: z.enum(['NORMAL', 'DRAWING_HALL']).optional(),
+  type: z.enum(['NORMAL', 'DRAWING_HALL', 'SEMINAR_HALL']).optional(),
   benchesPerColumn: z
-    .array(z.coerce.number().int().positive())
+    .array(z.coerce.number().int().positive().max(100))
     .min(1)
-    .max(20)
+    .max(40)
     .optional(),
-  studentsPerBench: z.coerce.number().int().min(1).max(3).optional(),
+  studentsPerBench: z.coerce.number().int().min(1).max(6).optional(),
   isAvailable: z.boolean().optional(),
   notes: z.string().trim().max(300).optional().nullable()
 });

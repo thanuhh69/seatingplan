@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
+import ExcelJS from 'exceljs';
 import {
   parseAndValidateStudentCsv,
+  parseExcelBufferToCsvText,
   type CsvSectionLookup
 } from '../src/domain/studentCsv.js';
 
@@ -56,7 +58,7 @@ describe('Student CSV parser and validator', () => {
     expect(res.validCount).toBe(1);
     expect(res.errorCount).toBe(5);
 
-    expect(res.rows[1].errors.join(' ')).toMatch(/Duplicate register number in CSV \(first seen at row 2\)/);
+    expect(res.rows[1].errors.join(' ')).toMatch(/Duplicate register number in file \(first seen at row 2\)/);
     expect(res.rows[2].errors.join(' ')).toMatch(/already exists in this academic year/);
     expect(res.rows[3].errors.join(' ')).toMatch(/YYYY-MM-DD/);
     expect(res.rows[3].errors.join(' ')).toMatch(/valid email/i);
@@ -69,5 +71,32 @@ describe('Student CSV parser and validator', () => {
     expect(() =>
       parseAndValidateStudentCsv('reg_no,name\n24CSE901,Only Two Cols', LOOKUPS, new Set())
     ).toThrow(/Missing required CSV column/);
+  });
+
+  it('parses an uploaded Excel (.xlsx) workbook accurately including Date cells and column mapping', async () => {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Students');
+    ws.addRow(['reg_no', 'name', 'branch', 'section', 'year_of_study', 'dob', 'email']);
+    ws.addRow(['24CSE950', 'Meera Joshi', 'CSE', 'C1', 2, new Date(Date.UTC(2006, 3, 18)), 'meera@college.edu']);
+    ws.addRow(['24CSE951', 'Vikram Rao', 'CSE', 'C2', 2, '2006-07-09', '']);
+
+    const buf = Buffer.from(await wb.xlsx.writeBuffer());
+    const csvText = await parseExcelBufferToCsvText(buf);
+    const res = parseAndValidateStudentCsv(csvText, LOOKUPS, new Set());
+
+    expect(res.totalRows).toBe(2);
+    expect(res.validCount).toBe(2);
+    expect(res.errorCount).toBe(0);
+    expect(res.detectedColumns.map((c) => c.mappedField)).toEqual([
+      'regNo',
+      'name',
+      'branchCode',
+      'sectionName',
+      'yearOfStudy',
+      'dob',
+      'email'
+    ]);
+    expect(res.rows[0].dob).toBe('2006-04-18');
+    expect(res.rows[1].regNo).toBe('24CSE951');
   });
 });

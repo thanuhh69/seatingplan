@@ -60,6 +60,24 @@ export class ApiError extends Error {
   }
 }
 
+export function formatApiError(err: unknown, fallback = 'Request failed'): string {
+  if (err instanceof ApiError) {
+    if (err.details && err.details.length > 0) {
+      const detailText = err.details
+        .slice(0, 4)
+        .map((d) => (d.path ? `${d.path}: ${d.message}` : d.message))
+        .join(' | ');
+      if (err.message && !err.message.toLowerCase().includes('invalid request input')) {
+        return err.message;
+      }
+      return detailText;
+    }
+    return err.message || fallback;
+  }
+  if (err instanceof Error) return err.message || fallback;
+  return fallback;
+}
+
 export async function apiFetch<T>(
   path: string,
   options: RequestInit = {}

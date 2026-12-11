@@ -367,7 +367,12 @@ export function ExamDetailPage() {
                       {room.name}
                       {room.type === 'DRAWING_HALL' && (
                         <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">
-                          DH
+                          Drawing Hall
+                        </span>
+                      )}
+                      {room.type === 'SEMINAR_HALL' && (
+                        <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-purple-100 text-purple-800">
+                          Seminar Hall
                         </span>
                       )}
                     </td>

@@ -1,33 +1,67 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { Plus, Trash2 } from 'lucide-react';
+import { AlertTriangle, CheckSquare, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { fetchAcademicYears, fetchBranches, fetchSections } from '../../lib/adminApi';
 import { createExam, type ExamSession, type ExamType } from '../../lib/examApi';
-import { ApiError } from '../../lib/api';
+import { formatApiError } from '../../lib/api';
+import { usePersistentState } from '../../hooks/usePersistentState';
 
 interface GroupDraft {
   branchId: string;
   yearOfStudy: number;
+  allSections: boolean;
   sectionIds: string[];
   subjectCode: string;
   subjectName: string;
 }
 
+interface CreateExamDraft {
+  academicYearId: string;
+  name: string;
+  type: ExamType;
+  date: string;
+  session: ExamSession;
+  startTime: string;
+  endTime: string;
+  groups: GroupDraft[];
+}
+
+function makeInitialDraft(): CreateExamDraft {
+  return {
+    academicYearId: '',
+    name: '',
+    type: 'MID1',
+    date: new Date().toISOString().slice(0, 10),
+    session: 'FN',
+    startTime: '09:30',
+    endTime: '12:30',
+    groups: [
+      {
+        branchId: '',
+        yearOfStudy: 2,
+        allSections: false,
+        sectionIds: [],
+        subjectCode: '',
+        subjectName: ''
+      }
+    ]
+  };
+}
+
 export function CreateExamPage() {
   const navigate = useNavigate();
 
-  const [academicYearId, setAcademicYearId] = useState('');
-  const [name, setName] = useState('');
-  const [type, setType] = useState<ExamType>('MID1');
-  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
-  const [session, setSession] = useState<ExamSession>('FN');
-  const [startTime, setStartTime] = useState('09:30');
-  const [endTime, setEndTime] = useState('12:30');
-  const [groups, setGroups] = useState<GroupDraft[]>([
-    { branchId: '', yearOfStudy: 2, sectionIds: [], subjectCode: '', subjectName: '' }
-  ]);
+  const [draft, setDraft, resetDraft] = usePersistentState<CreateExamDraft>(
+    'create_exam_form',
+    makeInitialDraft
+  );
   const [formError, setFormError] = useState<string | null>(null);
+
+  const { academicYearId, name, type, date, session, startTime, endTime, groups } = draft;
+
+  const patchDraft = (patch: Partial<CreateExamDraft>) =>
+    setDraft((prev) => ({ ...prev, ...patch }));
 
   const yearsQuery = useQuery({
     queryKey: ['academic-years', 'all'],
@@ -37,28 +71,29 @@ export function CreateExamPage() {
   useEffect(() => {
     if (!academicYearId && yearsQuery.data?.items.length) {
       const active = yearsQuery.data.items.find((y) => y.isActive) ?? yearsQuery.data.items[0];
-      setAcademicYearId(active.id);
+      patchDraft({ academicYearId: active.id });
     }
   }, [yearsQuery.data, academicYearId]);
 
   const branchesQuery = useQuery({
     queryKey: ['branches', academicYearId],
-    queryFn: () => fetchBranches({ academicYearId, page: 1, pageSize: 100 }),
+    queryFn: () => fetchBranches({ academicYearId, page: 1, pageSize: 200 }),
     enabled: Boolean(academicYearId)
   });
 
   const sectionsQuery = useQuery({
     queryKey: ['sections', 'year', academicYearId],
-    queryFn: () => fetchSections({ academicYearId, page: 1, pageSize: 200 }),
+    queryFn: () => fetchSections({ academicYearId, page: 1, pageSize: 500 }),
     enabled: Boolean(academicYearId)
   });
 
   const createMut = useMutation({
     mutationFn: createExam,
     onSuccess: (detail) => {
+      resetDraft();
       navigate(`/exams/${detail.exam.id}`);
     },
-    onError: (err) => setFormError(err instanceof ApiError ? err.message : 'Failed to create exam')
+    onError: (err) => setFormError(formatApiError(err, 'Failed to create exam'))
   });
 
   const uniqueSubjects = new Set(
@@ -67,52 +102,167 @@ export function CreateExamPage() {
   const detectedMode = uniqueSubjects.size <= 1 ? 'SAME_SUBJECT' : 'DIFFERENT_SUBJECTS';
 
   function updateGroup(idx: number, patch: Partial<GroupDraft>) {
-    setGroups((prev) => prev.map((g, i) => (i === idx ? { ...g, ...patch } : g)));
+    setDraft((prev) => ({
+      ...prev,
+      groups: prev.groups.map((g, i) => (i === idx ? { ...g, ...patch } : g))
+    }));
   }
 
-  function toggleSection(idx: number, sectionId: string) {
-    setGroups((prev) =>
-      prev.map((g, i) => {
+  function handleAcademicYearChange(nextYearId: string) {
+    setDraft((prev) => ({
+      ...prev,
+      academicYearId: nextYearId,
+      groups: prev.groups.map((g) => ({
+        ...g,
+        branchId: '',
+        allSections: false,
+        sectionIds: []
+      }))
+    }));
+  }
+
+  function toggleAllSections(idx: number, matchingSectionIds: string[]) {
+    setDraft((prev) => ({
+      ...prev,
+      groups: prev.groups.map((g, i) => {
         if (i !== idx) return g;
-        const exists = g.sectionIds.includes(sectionId);
+        const nextAll = !g.allSections;
         return {
           ...g,
-          sectionIds: exists
-            ? g.sectionIds.filter((s) => s !== sectionId)
-            : [...g.sectionIds, sectionId]
+          allSections: nextAll,
+          sectionIds: nextAll ? [...matchingSectionIds] : []
         };
       })
-    );
+    }));
+  }
+
+  function toggleSection(idx: number, sectionId: string, matchingSectionIds: string[]) {
+    setDraft((prev) => ({
+      ...prev,
+      groups: prev.groups.map((g, i) => {
+        if (i !== idx) return g;
+        const exists = g.sectionIds.includes(sectionId);
+        const nextIds = exists
+          ? g.sectionIds.filter((s) => s !== sectionId)
+          : [...g.sectionIds, sectionId];
+        const isAllSelected =
+          matchingSectionIds.length > 0 &&
+          matchingSectionIds.every((id) => nextIds.includes(id));
+        return {
+          ...g,
+          sectionIds: nextIds,
+          allSections: isAllSelected
+        };
+      })
+    }));
   }
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setFormError(null);
+
+    if (!academicYearId) {
+      setFormError('Please select an Academic Year.');
+      return;
+    }
+    if (name.trim().length < 3) {
+      setFormError('Exam Name must be at least 3 characters.');
+      return;
+    }
+    const normStart = startTime.slice(0, 5);
+    const normEnd = endTime.slice(0, 5);
+    if (normEnd <= normStart) {
+      setFormError('End Time must be later than Start Time.');
+      return;
+    }
+
+    const allSectionsList = sectionsQuery.data?.items ?? [];
+    const normalizedGroups = [];
+
+    for (let i = 0; i < groups.length; i++) {
+      const grp = groups[i];
+      if (!grp.branchId) {
+        setFormError(`Group #${i + 1}: Please select a Branch.`);
+        return;
+      }
+      if (grp.subjectCode.trim().length < 2) {
+        setFormError(`Group #${i + 1}: Subject Code must be at least 2 characters.`);
+        return;
+      }
+      if (grp.subjectName.trim().length < 2) {
+        setFormError(`Group #${i + 1}: Subject Name must be at least 2 characters.`);
+        return;
+      }
+      const matching = allSectionsList.filter(
+        (s) => s.branchId === grp.branchId && s.yearOfStudy === grp.yearOfStudy
+      );
+      const validMatchingIds = new Set(matching.map((s) => s.id));
+      const resolvedIds = grp.allSections
+        ? matching.map((s) => s.id)
+        : grp.sectionIds.filter((id) => validMatchingIds.has(id));
+
+      if (resolvedIds.length === 0) {
+        setFormError(
+          `Group #${i + 1}: Select at least one section (or click "All Sections").`
+        );
+        return;
+      }
+
+      normalizedGroups.push({
+        branchId: grp.branchId,
+        yearOfStudy: grp.yearOfStudy,
+        allSections: grp.allSections,
+        sectionIds: resolvedIds,
+        subjectCode: grp.subjectCode.trim(),
+        subjectName: grp.subjectName.trim()
+      });
+    }
+
     createMut.mutate({
       academicYearId,
-      name,
+      name: name.trim(),
       type,
       date,
       session,
-      startTime,
-      endTime,
-      groups
+      startTime: normStart,
+      endTime: normEnd,
+      groups: normalizedGroups
     });
   }
 
   return (
     <div className="space-y-6 max-w-4xl">
-      <div>
-        <h1 className="text-2xl font-bold text-slate-900">Create Examination</h1>
-        <p className="text-sm text-slate-600 mt-1">
-          Combine one or more student groups (including mixed years). Subject pattern is detected automatically.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900">Create Examination</h1>
+          <p className="text-sm text-slate-600 mt-1">
+            Combine one or more student groups (including mixed years). Draft values are automatically preserved while you navigate to other sections.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            resetDraft();
+            setFormError(null);
+          }}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+        >
+          <RotateCcw className="h-3.5 w-3.5" />
+          Reset Draft
+        </button>
       </div>
 
       <form onSubmit={handleSubmit} className="space-y-6">
         {formError && (
-          <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">
-            {formError}
+          <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+            <span>{formError}</span>
+          </div>
+        )}
+
+        {sectionsQuery.isError && (
+          <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
+            Could not load sections: {formatApiError(sectionsQuery.error, 'Section lookup failed')}
           </div>
         )}
 
@@ -126,7 +276,7 @@ export function CreateExamPage() {
                 required
                 placeholder="B.Tech Mid-1 Examination — Nov 2026"
                 value={name}
-                onChange={(e) => setName(e.target.value)}
+                onChange={(e) => patchDraft({ name: e.target.value })}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
             </div>
@@ -135,7 +285,7 @@ export function CreateExamPage() {
               <select
                 required
                 value={academicYearId}
-                onChange={(e) => setAcademicYearId(e.target.value)}
+                onChange={(e) => handleAcademicYearChange(e.target.value)}
                 className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
               >
                 {yearsQuery.data?.items.map((y) => (
@@ -150,7 +300,7 @@ export function CreateExamPage() {
               <label className="block text-xs font-medium text-slate-700 mb-1">Exam Type</label>
               <select
                 value={type}
-                onChange={(e) => setType(e.target.value as ExamType)}
+                onChange={(e) => patchDraft({ type: e.target.value as ExamType })}
                 className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
               >
                 <option value="MID1">Mid-1</option>
@@ -166,7 +316,7 @@ export function CreateExamPage() {
                 type="date"
                 required
                 value={date}
-                onChange={(e) => setDate(e.target.value)}
+                onChange={(e) => patchDraft({ date: e.target.value })}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
             </div>
@@ -174,7 +324,7 @@ export function CreateExamPage() {
               <label className="block text-xs font-medium text-slate-700 mb-1">Session</label>
               <select
                 value={session}
-                onChange={(e) => setSession(e.target.value as ExamSession)}
+                onChange={(e) => patchDraft({ session: e.target.value as ExamSession })}
                 className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
               >
                 <option value="FN">Forenoon (FN)</option>
@@ -187,7 +337,7 @@ export function CreateExamPage() {
                 type="time"
                 required
                 value={startTime}
-                onChange={(e) => setStartTime(e.target.value)}
+                onChange={(e) => patchDraft({ startTime: e.target.value })}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
             </div>
@@ -197,7 +347,7 @@ export function CreateExamPage() {
                 type="time"
                 required
                 value={endTime}
-                onChange={(e) => setEndTime(e.target.value)}
+                onChange={(e) => patchDraft({ endTime: e.target.value })}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
             </div>
@@ -220,10 +370,20 @@ export function CreateExamPage() {
             <button
               type="button"
               onClick={() =>
-                setGroups((prev) => [
+                setDraft((prev) => ({
                   ...prev,
-                  { branchId: '', yearOfStudy: 3, sectionIds: [], subjectCode: '', subjectName: '' }
-                ])
+                  groups: [
+                    ...prev.groups,
+                    {
+                      branchId: '',
+                      yearOfStudy: 3,
+                      allSections: false,
+                      sectionIds: [],
+                      subjectCode: '',
+                      subjectName: ''
+                    }
+                  ]
+                }))
               }
               className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
             >
@@ -237,6 +397,10 @@ export function CreateExamPage() {
               const matchingSections = (sectionsQuery.data?.items ?? []).filter(
                 (s) => s.branchId === grp.branchId && s.yearOfStudy === grp.yearOfStudy
               );
+              const matchingIds = matchingSections.map((s) => s.id);
+              const totalStudentsInSelected = matchingSections
+                .filter((s) => grp.allSections || grp.sectionIds.includes(s.id))
+                .reduce((acc, s) => acc + (s._count?.students ?? 0), 0);
 
               return (
                 <div
@@ -250,7 +414,12 @@ export function CreateExamPage() {
                     {groups.length > 1 && (
                       <button
                         type="button"
-                        onClick={() => setGroups((prev) => prev.filter((_, i) => i !== idx))}
+                        onClick={() =>
+                          setDraft((prev) => ({
+                            ...prev,
+                            groups: prev.groups.filter((_, i) => i !== idx)
+                          }))
+                        }
                         className="text-xs text-red-600 hover:text-red-800 inline-flex items-center gap-1"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
@@ -266,7 +435,11 @@ export function CreateExamPage() {
                         required
                         value={grp.branchId}
                         onChange={(e) =>
-                          updateGroup(idx, { branchId: e.target.value, sectionIds: [] })
+                          updateGroup(idx, {
+                            branchId: e.target.value,
+                            allSections: false,
+                            sectionIds: []
+                          })
                         }
                         className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm"
                       >
@@ -285,7 +458,11 @@ export function CreateExamPage() {
                       <select
                         value={grp.yearOfStudy}
                         onChange={(e) =>
-                          updateGroup(idx, { yearOfStudy: Number(e.target.value), sectionIds: [] })
+                          updateGroup(idx, {
+                            yearOfStudy: Number(e.target.value),
+                            allSections: false,
+                            sectionIds: []
+                          })
                         }
                         className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm"
                       >
@@ -325,32 +502,58 @@ export function CreateExamPage() {
                   </div>
 
                   <div>
-                    <span className="block text-xs font-medium text-slate-700 mb-1.5">
-                      Sections (select at least one)
-                    </span>
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                      <span className="text-xs font-medium text-slate-700">
+                        Sections (select All Sections or individual sections)
+                      </span>
+                      {matchingSections.length > 0 && (
+                        <span className="text-xs text-slate-500">
+                          Selected students: <strong className="text-slate-800">{totalStudentsInSelected}</strong>
+                        </span>
+                      )}
+                    </div>
                     {!grp.branchId ? (
                       <p className="text-xs text-slate-400">Select a branch first.</p>
+                    ) : sectionsQuery.isLoading ? (
+                      <p className="text-xs text-slate-400">Loading sections...</p>
                     ) : matchingSections.length === 0 ? (
                       <p className="text-xs text-amber-700">
-                        No sections exist for this branch & year.
+                        No sections exist for this branch &amp; year in the selected academic year.
                       </p>
                     ) : (
                       <div className="flex flex-wrap gap-2">
+                        <label
+                          className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                            grp.allSections
+                              ? 'border-emerald-600 bg-emerald-50 text-emerald-800'
+                              : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={grp.allSections}
+                            onChange={() => toggleAllSections(idx, matchingIds)}
+                            className="rounded border-slate-300 text-emerald-600"
+                          />
+                          <CheckSquare className="h-3.5 w-3.5" />
+                          All Sections ({matchingSections.length})
+                        </label>
+
                         {matchingSections.map((sec) => {
-                          const checked = grp.sectionIds.includes(sec.id);
+                          const checked = grp.allSections || grp.sectionIds.includes(sec.id);
                           return (
                             <label
                               key={sec.id}
                               className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium cursor-pointer ${
                                 checked
                                   ? 'border-indigo-600 bg-indigo-50 text-indigo-700'
-                                  : 'border-slate-300 bg-white text-slate-700'
+                                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
                               }`}
                             >
                               <input
                                 type="checkbox"
                                 checked={checked}
-                                onChange={() => toggleSection(idx, sec.id)}
+                                onChange={() => toggleSection(idx, sec.id, matchingIds)}
                                 className="rounded border-slate-300 text-indigo-600"
                               />
                               {sec.name} ({sec._count?.students ?? 0})
@@ -369,10 +572,13 @@ export function CreateExamPage() {
         <div className="flex justify-end gap-3">
           <button
             type="button"
-            onClick={() => navigate('/exams')}
+            onClick={() => {
+              resetDraft();
+              navigate('/exams');
+            }}
             className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
           >
-            Cancel
+            Cancel &amp; Discard
           </button>
           <button
             type="submit"

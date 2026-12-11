@@ -35,13 +35,18 @@ export function buildApp(): FastifyInstance {
 
   app.setErrorHandler((error, _request, reply) => {
     if (error instanceof ZodError) {
+      const details = error.issues.map((issue) => ({
+        path: issue.path.join('.'),
+        message: issue.message
+      }));
+      const summary = details
+        .slice(0, 3)
+        .map((d) => (d.path ? `${d.path}: ${d.message}` : d.message))
+        .join('; ');
       return reply.code(400).send({
         error: 'ValidationError',
-        message: 'Invalid request input',
-        details: error.issues.map((issue) => ({
-          path: issue.path.join('.'),
-          message: issue.message
-        }))
+        message: summary || 'Invalid request input',
+        details
       });
     }
 

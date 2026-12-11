@@ -11,24 +11,25 @@ import {
   fetchBranches,
   fetchSections
 } from '../../lib/adminApi';
-import { ApiError } from '../../lib/api';
+import { formatApiError } from '../../lib/api';
+import { usePersistentState } from '../../hooks/usePersistentState';
 
 export function BranchesSectionsPage() {
   const { user } = useAuth();
   const isAdmin = user?.role === 'ADMIN';
   const queryClient = useQueryClient();
 
-  const [selectedYearId, setSelectedYearId] = useState('');
-  const [selectedBranchId, setSelectedBranchId] = useState('');
+  const [selectedYearId, setSelectedYearId] = usePersistentState('branches_year_id', '');
+  const [selectedBranchId, setSelectedBranchId] = usePersistentState('branches_branch_id', '');
 
   // New branch form
-  const [branchCode, setBranchCode] = useState('');
-  const [branchName, setBranchName] = useState('');
+  const [branchCode, setBranchCode] = usePersistentState('branches_new_code', '');
+  const [branchName, setBranchName] = usePersistentState('branches_new_name', '');
   const [branchError, setBranchError] = useState<string | null>(null);
 
   // New section form
-  const [sectionYear, setSectionYear] = useState(2);
-  const [sectionName, setSectionName] = useState('');
+  const [sectionYear, setSectionYear] = usePersistentState('branches_new_sec_year', 2);
+  const [sectionName, setSectionName] = usePersistentState('branches_new_sec_name', '');
   const [sectionError, setSectionError] = useState<string | null>(null);
 
   const yearsQuery = useQuery({
@@ -75,7 +76,7 @@ export function BranchesSectionsPage() {
       void queryClient.invalidateQueries({ queryKey: ['branches'] });
       void queryClient.invalidateQueries({ queryKey: ['overview-stats'] });
     },
-    onError: (err) => setBranchError(err instanceof ApiError ? err.message : 'Failed to create branch')
+    onError: (err) => setBranchError(formatApiError(err, 'Failed to create branch'))
   });
 
   const delBranchMut = useMutation({
@@ -84,7 +85,7 @@ export function BranchesSectionsPage() {
       void queryClient.invalidateQueries({ queryKey: ['branches'] });
       void queryClient.invalidateQueries({ queryKey: ['overview-stats'] });
     },
-    onError: (err) => setBranchError(err instanceof ApiError ? err.message : 'Cannot delete branch')
+    onError: (err) => setBranchError(formatApiError(err, 'Cannot delete branch'))
   });
 
   const addSectionMut = useMutation({
@@ -96,8 +97,7 @@ export function BranchesSectionsPage() {
       void queryClient.invalidateQueries({ queryKey: ['branches'] });
       void queryClient.invalidateQueries({ queryKey: ['overview-stats'] });
     },
-    onError: (err) =>
-      setSectionError(err instanceof ApiError ? err.message : 'Failed to create section')
+    onError: (err) => setSectionError(formatApiError(err, 'Failed to create section'))
   });
 
   const delSectionMut = useMutation({
@@ -107,8 +107,7 @@ export function BranchesSectionsPage() {
       void queryClient.invalidateQueries({ queryKey: ['branches'] });
       void queryClient.invalidateQueries({ queryKey: ['overview-stats'] });
     },
-    onError: (err) =>
-      setSectionError(err instanceof ApiError ? err.message : 'Cannot delete section')
+    onError: (err) => setSectionError(formatApiError(err, 'Cannot delete section'))
   });
 
   function handleAddBranch(e: React.FormEvent) {

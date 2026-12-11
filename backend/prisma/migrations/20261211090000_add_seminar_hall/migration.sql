@@ -1,0 +1,2 @@
+-- AlterEnum
+ALTER TYPE "ClassroomType" ADD VALUE IF NOT EXISTS 'SEMINAR_HALL';

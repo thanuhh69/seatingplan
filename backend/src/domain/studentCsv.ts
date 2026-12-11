@@ -1,4 +1,5 @@
 import { parse } from 'csv-parse/sync';
+import ExcelJS from 'exceljs';
 import { z } from 'zod';
 
 export interface CsvSectionLookup {
@@ -9,8 +10,13 @@ export interface CsvSectionLookup {
   yearOfStudy: number;
 }
 
+export interface DetectedColumnMapping {
+  sourceHeader: string;
+  mappedField: string;
+}
+
 export interface ParsedStudentRow {
-  rowNumber: number; // 1-based row number in CSV (header = row 1, first data row = row 2)
+  rowNumber: number; // 1-based row number in CSV/Excel (header = row 1, first data row = row 2)
   regNo: string;
   name: string;
   branchCode: string;
@@ -27,6 +33,8 @@ export interface StudentCsvPreviewResult {
   totalRows: number;
   validCount: number;
   errorCount: number;
+  duplicateCount: number;
+  detectedColumns: DetectedColumnMapping[];
   rows: ParsedStudentRow[];
 }
 
@@ -92,12 +100,81 @@ function normalizeHeader(header: string): string {
     sectionname: 'sectionName',
     year: 'yearOfStudy',
     yearofstudy: 'yearOfStudy',
+    academicyearlevel: 'yearOfStudy',
     dob: 'dob',
     dateofbirth: 'dob',
+    birthdate: 'dob',
     email: 'email',
     emailaddress: 'email'
   };
   return map[cleaned] ?? header.trim();
+}
+
+function escapeCsvCell(val: string): string {
+  if (/[",\r\n]/.test(val)) {
+    return `"${val.replace(/"/g, '""')}"`;
+  }
+  return val;
+}
+
+function formatExcelCellValue(val: ExcelJS.CellValue): string {
+  if (val === null || val === undefined) return '';
+  if (val instanceof Date) {
+    const y = val.getUTCFullYear();
+    const m = String(val.getUTCMonth() + 1).padStart(2, '0');
+    const d = String(val.getUTCDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+  if (typeof val === 'object') {
+    if ('text' in val && typeof val.text === 'string') return val.text.trim();
+    if ('result' in val) return formatExcelCellValue(val.result as ExcelJS.CellValue);
+    if ('richText' in val && Array.isArray(val.richText)) {
+      return val.richText.map((rt) => rt.text).join('').trim();
+    }
+  }
+  return String(val).trim();
+}
+
+/**
+ * Converts an uploaded Excel (.xlsx) buffer to canonical CSV text without
+ * silently altering text values or losing dates.
+ */
+export async function parseExcelBufferToCsvText(buffer: Buffer): Promise<string> {
+  const workbook = new ExcelJS.Workbook();
+  try {
+    await workbook.xlsx.load(buffer as unknown as ArrayBuffer);
+  } catch (err) {
+    throw new Error(
+      `Unable to read Excel (.xlsx) file: ${err instanceof Error ? err.message : 'Invalid workbook format'}`
+    );
+  }
+
+  const sheet = workbook.worksheets[0];
+  if (!sheet || sheet.rowCount === 0) {
+    throw new Error('Excel workbook is empty or contains no worksheets');
+  }
+
+  const lines: string[] = [];
+  const colCount = sheet.getRow(1).cellCount;
+  if (colCount === 0) {
+    throw new Error('Excel header row is empty');
+  }
+
+  sheet.eachRow({ includeEmpty: false }, (row) => {
+    const cells: string[] = [];
+    for (let c = 1; c <= colCount; c++) {
+      cells.push(escapeCsvCell(formatExcelCellValue(row.getCell(c).value)));
+    }
+    if (cells.some((c) => c.trim() !== '')) {
+      lines.push(cells.join(','));
+    }
+  });
+
+  if (lines.length === 0) {
+    throw new Error('Excel worksheet contains no rows');
+  }
+
+  return lines.join('\n');
 }
 
 export function parseAndValidateStudentCsv(
@@ -110,32 +187,45 @@ export function parseAndValidateStudentCsv(
     throw new Error('CSV content is empty');
   }
 
-  let rawRecords: Array<Record<string, string>>;
+  let rawMatrix: string[][];
   try {
-    rawRecords = parse(trimmed, {
-      columns: (headers: string[]) => headers.map(normalizeHeader),
+    rawMatrix = parse(trimmed, {
+      columns: false,
       skip_empty_lines: true,
       trim: true,
       relax_column_count: true
-    }) as Array<Record<string, string>>;
+    }) as string[][];
   } catch (err) {
     throw new Error(
       `Invalid CSV syntax: ${err instanceof Error ? err.message : 'Unable to parse CSV'}`
     );
   }
 
-  if (rawRecords.length === 0) {
+  if (rawMatrix.length === 0) {
+    throw new Error('CSV content is empty');
+  }
+
+  const rawHeaders = rawMatrix[0].map((h) => String(h ?? '').trim());
+  const normalizedHeaders = rawHeaders.map(normalizeHeader);
+  const detectedColumns: DetectedColumnMapping[] = rawHeaders.map((h, i) => ({
+    sourceHeader: h,
+    mappedField: normalizedHeaders[i]
+  }));
+
+  if (rawMatrix.length === 1) {
     throw new Error('CSV contains headers only and no student rows');
   }
 
   const requiredColumns = ['regNo', 'name', 'branchCode', 'sectionName', 'yearOfStudy', 'dob'];
-  const presentKeys = new Set(Object.keys(rawRecords[0] ?? {}));
+  const presentKeys = new Set(normalizedHeaders);
   const missingCols = requiredColumns.filter((col) => !presentKeys.has(col));
   if (missingCols.length > 0) {
     throw new Error(
       `Missing required CSV column(s): ${missingCols.join(', ')}. Expected headers: reg_no, name, branch, section, year_of_study, dob, email (optional)`
     );
   }
+
+  const expectedColCount = rawHeaders.length;
 
   // Build fast lookup maps
   const branchCodes = new Set(sectionLookups.map((s) => s.branchCode.toUpperCase()));
@@ -147,10 +237,22 @@ export function parseAndValidateStudentCsv(
 
   const seenInCsv = new Map<string, number>();
   const rows: ParsedStudentRow[] = [];
+  let duplicateCount = 0;
 
-  rawRecords.forEach((record, index) => {
-    const rowNumber = index + 2; // Row 1 is CSV header
+  rawMatrix.slice(1).forEach((cells, index) => {
+    const rowNumber = index + 2; // Row 1 is header
     const errors: string[] = [];
+
+    if (cells.length !== expectedColCount) {
+      errors.push(
+        `Column count mismatch: found ${cells.length} column(s), expected ${expectedColCount}`
+      );
+    }
+
+    const record: Record<string, string> = {};
+    normalizedHeaders.forEach((key, colIdx) => {
+      record[key] = (cells[colIdx] ?? '').trim();
+    });
 
     const parsed = rawRowSchema.safeParse({
       regNo: record.regNo ?? '',
@@ -173,18 +275,22 @@ export function parseAndValidateStudentCsv(
       }
     }
 
+    let isDuplicate = false;
     if (regNoUpper) {
       const firstRow = seenInCsv.get(regNoUpper);
       if (firstRow !== undefined) {
-        errors.push(`Duplicate register number in CSV (first seen at row ${firstRow})`);
+        errors.push(`Duplicate register number in file (first seen at row ${firstRow})`);
+        isDuplicate = true;
       } else {
         seenInCsv.set(regNoUpper, rowNumber);
       }
 
       if (existingRegNos.has(regNoUpper)) {
         errors.push(`Register number "${regNoUpper}" already exists in this academic year`);
+        isDuplicate = true;
       }
     }
+    if (isDuplicate) duplicateCount++;
 
     let matchedSection: CsvSectionLookup | undefined;
     if (branchCodeUpper && Number.isInteger(yearNum) && sectionNameUpper) {
@@ -220,6 +326,8 @@ export function parseAndValidateStudentCsv(
     totalRows: rows.length,
     validCount: rows.length - errorCount,
     errorCount,
+    duplicateCount,
+    detectedColumns,
     rows
   };
 }

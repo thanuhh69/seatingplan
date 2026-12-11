@@ -50,6 +50,21 @@ describe('Classroom capacity calculation', () => {
     });
   });
 
+  it('calculates large SEMINAR_HALL capacity with higher columns, rows, and configurable students per bench', () => {
+    const result = calculateClassroomCapacity({
+      type: 'SEMINAR_HALL',
+      benchesPerColumn: [12, 12, 12, 12, 12, 12],
+      studentsPerBench: 4
+    });
+
+    expect(result).toEqual({
+      numColumns: 6,
+      totalBenches: 72,
+      studentsPerBench: 4,
+      physicalCapacity: 288
+    });
+  });
+
   it('rejects DRAWING_HALL with studentsPerBench > 1', () => {
     expect(() =>
       calculateClassroomCapacity({

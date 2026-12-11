@@ -78,7 +78,23 @@ export interface CsvPreviewResponse {
   totalRows: number;
   validCount: number;
   errorCount: number;
+  duplicateCount?: number;
+  detectedColumns?: Array<{ sourceHeader: string; mappedField: string }>;
   rows: CsvPreviewRow[];
+}
+
+export interface CsvCommitResponse {
+  insertedCount: number;
+  verifiedCount?: number;
+  skippedErrorRows: number;
+  duplicateCount?: number;
+  totalRows: number;
+  failedRows?: Array<{
+    rowNumber: number;
+    regNo: string;
+    name: string;
+    errors: string[];
+  }>;
 }
 
 export interface DetentionItem {
@@ -100,12 +116,14 @@ export interface DetentionItem {
   createdBy?: { id: string; name: string; email: string } | null;
 }
 
+export type ClassroomTypeValue = 'NORMAL' | 'DRAWING_HALL' | 'SEMINAR_HALL';
+
 export interface ClassroomItem {
   id: string;
   name: string;
   building: string;
   floor: number;
-  type: 'NORMAL' | 'DRAWING_HALL';
+  type: ClassroomTypeValue;
   numColumns: number;
   benchesPerColumn: number[];
   studentsPerBench: number;
@@ -227,7 +245,12 @@ export const createStudent = (body: {
 export const deleteStudent = (id: string) =>
   apiFetch<void>(`/admin/students/${id}`, { method: 'DELETE' });
 
-export const previewStudentCsv = (body: { academicYearId: string; csvText: string }) =>
+export const previewStudentCsv = (body: {
+  academicYearId: string;
+  csvText?: string;
+  fileBase64?: string;
+  fileName?: string;
+}) =>
   apiFetch<CsvPreviewResponse>('/admin/students/import/preview', {
     method: 'POST',
     body: JSON.stringify(body)
@@ -235,10 +258,12 @@ export const previewStudentCsv = (body: { academicYearId: string; csvText: strin
 
 export const commitStudentCsv = (body: {
   academicYearId: string;
-  csvText: string;
+  csvText?: string;
+  fileBase64?: string;
+  fileName?: string;
   skipErrors: boolean;
 }) =>
-  apiFetch<{ insertedCount: number; skippedErrorRows: number; totalRows: number }>(
+  apiFetch<CsvCommitResponse>(
     '/admin/students/import/commit',
     { method: 'POST', body: JSON.stringify(body) }
   );
@@ -269,7 +294,7 @@ export const releaseDetention = (id: string, toDate?: string) =>
 
 // Classrooms
 export const fetchClassrooms = (params: {
-  type?: 'NORMAL' | 'DRAWING_HALL';
+  type?: ClassroomTypeValue;
   isAvailable?: boolean;
   search?: string;
   page?: number;
@@ -281,7 +306,7 @@ export const createClassroom = (body: {
   name: string;
   building: string;
   floor: number;
-  type: 'NORMAL' | 'DRAWING_HALL';
+  type: ClassroomTypeValue;
   benchesPerColumn: number[];
   studentsPerBench: number;
   isAvailable?: boolean;
@@ -295,7 +320,7 @@ export const updateClassroom = (
     name: string;
     building: string;
     floor: number;
-    type: 'NORMAL' | 'DRAWING_HALL';
+    type: ClassroomTypeValue;
     benchesPerColumn: number[];
     studentsPerBench: number;
     isAvailable: boolean;

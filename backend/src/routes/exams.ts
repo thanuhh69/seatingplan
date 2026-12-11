@@ -23,15 +23,28 @@ const isoDate = z
 
 const timeStr = z
   .string()
-  .regex(/^\d{2}:\d{2}$/, 'Time must be in HH:MM 24-hour format');
+  .trim()
+  .regex(/^\d{2}:\d{2}(:\d{2})?$/, 'Time must be in HH:MM 24-hour format')
+  .transform((v) => v.slice(0, 5));
 
-const examGroupInputSchema = z.object({
-  branchId: z.string().min(1, 'Branch is required'),
-  yearOfStudy: z.coerce.number().int().min(1).max(6),
-  sectionIds: z.array(z.string().min(1)).min(1, 'Select at least one section per group'),
-  subjectCode: z.string().trim().min(2, 'Subject code is required').max(32),
-  subjectName: z.string().trim().min(2, 'Subject name is required').max(120)
-});
+const examGroupInputSchema = z
+  .object({
+    branchId: z.string().min(1, 'Branch is required'),
+    yearOfStudy: z.coerce.number().int().min(1).max(6),
+    allSections: z.boolean().optional().default(false),
+    sectionIds: z.array(z.string().min(1)).optional().default([]),
+    subjectCode: z.string().trim().min(2, 'Subject code is required (at least 2 characters)').max(32),
+    subjectName: z.string().trim().min(2, 'Subject name is required (at least 2 characters)').max(120)
+  })
+  .superRefine((val, ctx) => {
+    if (!val.allSections && val.sectionIds.length === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['sectionIds'],
+        message: 'Select at least one section or enable All Sections'
+      });
+    }
+  });
 
 const createExamSchema = z.object({
   academicYearId: z.string().min(1, 'Academic year is required'),
@@ -389,9 +402,37 @@ export async function examRoutes(app: FastifyInstance): Promise<void> {
         });
       }
 
+      // Resolve `allSections: true` groups to every section of that branch, yearOfStudy, and academicYear
+      const resolvedGroups = await Promise.all(
+        body.groups.map(async (g) => {
+          if (g.allSections) {
+            const matching = await prisma.section.findMany({
+              where: {
+                branchId: g.branchId,
+                yearOfStudy: g.yearOfStudy,
+                branch: { academicYearId: body.academicYearId }
+              },
+              select: { id: true },
+              orderBy: { name: 'asc' }
+            });
+            return { ...g, sectionIds: matching.map((s) => s.id) };
+          }
+          return { ...g, sectionIds: Array.from(new Set(g.sectionIds)) };
+        })
+      );
+
+      for (const g of resolvedGroups) {
+        if (g.sectionIds.length === 0) {
+          return reply.code(400).send({
+            error: 'ValidationError',
+            message: 'No sections exist for one of the selected branch and year combinations'
+          });
+        }
+      }
+
       // Check for duplicate section across groups in the same exam
       const seenSections = new Set<string>();
-      for (const g of body.groups) {
+      for (const g of resolvedGroups) {
         for (const sid of g.sectionIds) {
           if (seenSections.has(sid)) {
             return reply.code(400).send({
@@ -411,7 +452,7 @@ export async function examRoutes(app: FastifyInstance): Promise<void> {
       });
       const secById = new Map(dbSections.map((s) => [s.id, s]));
 
-      for (const g of body.groups) {
+      for (const g of resolvedGroups) {
         for (const sid of g.sectionIds) {
           const sec = secById.get(sid);
           if (
@@ -428,7 +469,7 @@ export async function examRoutes(app: FastifyInstance): Promise<void> {
         }
       }
 
-      const subjectMode = detectSubjectMode(body.groups);
+      const subjectMode = detectSubjectMode(resolvedGroups);
 
       const created = await prisma.$transaction(async (tx) => {
         const exam = await tx.exam.create({
@@ -443,7 +484,7 @@ export async function examRoutes(app: FastifyInstance): Promise<void> {
             subjectMode,
             createdById: request.authUser!.sub,
             groups: {
-              create: body.groups.map((g) => ({
+              create: resolvedGroups.map((g) => ({
                 branchId: g.branchId,
                 yearOfStudy: g.yearOfStudy,
                 subjectCode: g.subjectCode.toUpperCase(),

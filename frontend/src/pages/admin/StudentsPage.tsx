@@ -4,7 +4,9 @@ import {
   AlertTriangle,
   CheckCircle2,
   Download,
+  FileSpreadsheet,
   Plus,
+  RotateCcw,
   Search,
   Trash2,
   Upload
@@ -19,10 +21,12 @@ import {
   fetchSections,
   fetchStudents,
   previewStudentCsv,
+  type CsvCommitResponse,
   type CsvPreviewResponse
 } from '../../lib/adminApi';
-import { ApiError } from '../../lib/api';
+import { formatApiError } from '../../lib/api';
 import { PaginationBar } from '../../components/PaginationBar';
+import { usePersistentState } from '../../hooks/usePersistentState';
 
 const SAMPLE_CSV = [
   'reg_no,name,branch,section,year_of_study,dob,email',
@@ -30,34 +34,69 @@ const SAMPLE_CSV = [
   '24CSE202,Rohan Kulkarni,CSE,C2,2,2006-08-21,rohan.k@student.smartseat.edu'
 ].join('\n');
 
+interface ImportDraftState {
+  fileName: string | null;
+  csvText: string;
+  fileBase64: string | null;
+  preview: CsvPreviewResponse | null;
+  skipErrors: boolean;
+  lastCommit: CsvCommitResponse | null;
+}
+
+interface AddStudentDraft {
+  regNo: string;
+  name: string;
+  formBranchId: string;
+  formYear: number;
+  formSectionId: string;
+  dob: string;
+  email: string;
+}
+
+const INITIAL_IMPORT: ImportDraftState = {
+  fileName: null,
+  csvText: '',
+  fileBase64: null,
+  preview: null,
+  skipErrors: false,
+  lastCommit: null
+};
+
+const INITIAL_ADD: AddStudentDraft = {
+  regNo: '',
+  name: '',
+  formBranchId: '',
+  formYear: 2,
+  formSectionId: '',
+  dob: '',
+  email: ''
+};
+
 export function StudentsPage() {
   const { user } = useAuth();
   const isAdmin = user?.role === 'ADMIN';
   const queryClient = useQueryClient();
 
-  const [tab, setTab] = useState<'list' | 'import' | 'add'>('list');
-  const [selectedYearId, setSelectedYearId] = useState('');
-  const [filterBranchId, setFilterBranchId] = useState('');
-  const [filterYear, setFilterYear] = useState<string>('');
-  const [detainedOnly, setDetainedOnly] = useState(false);
-  const [search, setSearch] = useState('');
+  const [tab, setTab] = usePersistentState<'list' | 'import' | 'add'>('students_tab', 'list');
+  const [selectedYearId, setSelectedYearId] = usePersistentState('students_year_id', '');
+  const [filterBranchId, setFilterBranchId] = usePersistentState('students_filter_branch', '');
+  const [filterYear, setFilterYear] = usePersistentState('students_filter_year', '');
+  const [detainedOnly, setDetainedOnly] = usePersistentState('students_filter_detained', false);
+  const [search, setSearch] = usePersistentState('students_search', '');
   const [page, setPage] = useState(1);
 
-  // CSV Import state
-  const [csvText, setCsvText] = useState('');
-  const [preview, setPreview] = useState<CsvPreviewResponse | null>(null);
-  const [skipErrors, setSkipErrors] = useState(false);
-  const [importMessage, setImportMessage] = useState<string | null>(null);
+  // Persisted CSV / Excel Import state (survives navigating to Branches & back!)
+  const [importDraft, setImportDraft, resetImportDraft] = usePersistentState<ImportDraftState>(
+    'students_import_draft',
+    INITIAL_IMPORT
+  );
   const [importError, setImportError] = useState<string | null>(null);
 
-  // Single student form state
-  const [regNo, setRegNo] = useState('');
-  const [name, setName] = useState('');
-  const [formBranchId, setFormBranchId] = useState('');
-  const [formYear, setFormYear] = useState(2);
-  const [formSectionId, setFormSectionId] = useState('');
-  const [dob, setDob] = useState('');
-  const [email, setEmail] = useState('');
+  // Persisted single student form state
+  const [addDraft, setAddDraft, resetAddDraft] = usePersistentState<AddStudentDraft>(
+    'students_add_draft',
+    INITIAL_ADD
+  );
   const [addError, setAddError] = useState<string | null>(null);
 
   const yearsQuery = useQuery({
@@ -70,30 +109,35 @@ export function StudentsPage() {
       const active = yearsQuery.data.items.find((y) => y.isActive) ?? yearsQuery.data.items[0];
       setSelectedYearId(active.id);
     }
-  }, [yearsQuery.data, selectedYearId]);
+  }, [yearsQuery.data, selectedYearId, setSelectedYearId]);
 
   const branchesQuery = useQuery({
     queryKey: ['branches', selectedYearId],
-    queryFn: () => fetchBranches({ academicYearId: selectedYearId, page: 1, pageSize: 100 }),
+    queryFn: () => fetchBranches({ academicYearId: selectedYearId, page: 1, pageSize: 200 }),
     enabled: Boolean(selectedYearId)
   });
 
   const sectionsQuery = useQuery({
-    queryKey: ['sections', formBranchId, formYear],
+    queryKey: ['sections', addDraft.formBranchId, addDraft.formYear],
     queryFn: () =>
-      fetchSections({ branchId: formBranchId, yearOfStudy: formYear, page: 1, pageSize: 50 }),
-    enabled: Boolean(formBranchId)
+      fetchSections({
+        branchId: addDraft.formBranchId,
+        yearOfStudy: addDraft.formYear,
+        page: 1,
+        pageSize: 100
+      }),
+    enabled: Boolean(addDraft.formBranchId)
   });
 
   useEffect(() => {
     if (sectionsQuery.data?.items.length) {
-      if (!sectionsQuery.data.items.some((s) => s.id === formSectionId)) {
-        setFormSectionId(sectionsQuery.data.items[0].id);
+      if (!sectionsQuery.data.items.some((s) => s.id === addDraft.formSectionId)) {
+        setAddDraft((prev) => ({ ...prev, formSectionId: sectionsQuery.data!.items[0].id }));
       }
-    } else {
-      setFormSectionId('');
+    } else if (addDraft.formBranchId && sectionsQuery.isFetched) {
+      setAddDraft((prev) => ({ ...prev, formSectionId: '' }));
     }
-  }, [sectionsQuery.data, formSectionId]);
+  }, [sectionsQuery.data, sectionsQuery.isFetched, addDraft.formBranchId, addDraft.formSectionId, setAddDraft]);
 
   const studentsQuery = useQuery({
     queryKey: ['students', selectedYearId, filterBranchId, filterYear, detainedOnly, search, page],
@@ -113,48 +157,41 @@ export function StudentsPage() {
   const previewMut = useMutation({
     mutationFn: previewStudentCsv,
     onSuccess: (res) => {
-      setPreview(res);
+      setImportDraft((prev) => ({ ...prev, preview: res, lastCommit: null }));
       setImportError(null);
-      setImportMessage(null);
     },
     onError: (err) => {
-      setPreview(null);
-      setImportError(err instanceof ApiError ? err.message : 'Failed to parse CSV');
+      setImportDraft((prev) => ({ ...prev, preview: null }));
+      setImportError(formatApiError(err, 'Failed to parse student file'));
     }
   });
 
   const commitMut = useMutation({
     mutationFn: commitStudentCsv,
     onSuccess: (res) => {
-      setImportMessage(
-        `Imported ${res.insertedCount} student(s) successfully${
-          res.skippedErrorRows > 0 ? ` (${res.skippedErrorRows} error row(s) skipped)` : ''
-        }.`
-      );
+      setImportDraft({
+        ...INITIAL_IMPORT,
+        lastCommit: res
+      });
       setImportError(null);
-      setPreview(null);
-      setCsvText('');
       void queryClient.invalidateQueries({ queryKey: ['students'] });
       void queryClient.invalidateQueries({ queryKey: ['overview-stats'] });
     },
     onError: (err) => {
-      setImportError(err instanceof ApiError ? err.message : 'CSV import failed');
+      setImportError(formatApiError(err, 'Student import failed'));
     }
   });
 
   const addStudentMut = useMutation({
     mutationFn: createStudent,
     onSuccess: () => {
-      setRegNo('');
-      setName('');
-      setDob('');
-      setEmail('');
+      resetAddDraft();
       setAddError(null);
       setTab('list');
       void queryClient.invalidateQueries({ queryKey: ['students'] });
       void queryClient.invalidateQueries({ queryKey: ['overview-stats'] });
     },
-    onError: (err) => setAddError(err instanceof ApiError ? err.message : 'Failed to create student')
+    onError: (err) => setAddError(formatApiError(err, 'Failed to create student'))
   });
 
   const delStudentMut = useMutation({
@@ -168,14 +205,80 @@ export function StudentsPage() {
   function handleFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
+    setImportError(null);
+
+    const lower = file.name.toLowerCase();
     const reader = new FileReader();
-    reader.onload = () => {
-      setCsvText(String(reader.result ?? ''));
-      setPreview(null);
-      setImportMessage(null);
-      setImportError(null);
-    };
-    reader.readAsText(file);
+
+    if (lower.endsWith('.xlsx') || lower.endsWith('.xls')) {
+      reader.onload = () => {
+        const dataUrl = String(reader.result ?? '');
+        const b64 = dataUrl.includes(',') ? dataUrl.split(',').pop() ?? '' : dataUrl;
+        setImportDraft((prev) => ({
+          ...prev,
+          fileName: file.name,
+          fileBase64: b64,
+          csvText: '',
+          preview: null,
+          lastCommit: null
+        }));
+        if (selectedYearId) {
+          previewMut.mutate({
+            academicYearId: selectedYearId,
+            fileBase64: b64,
+            fileName: file.name
+          });
+        }
+      };
+      reader.readAsDataURL(file);
+    } else {
+      reader.onload = () => {
+        const text = String(reader.result ?? '');
+        setImportDraft((prev) => ({
+          ...prev,
+          fileName: file.name,
+          csvText: text,
+          fileBase64: null,
+          preview: null,
+          lastCommit: null
+        }));
+        if (selectedYearId && text.trim()) {
+          previewMut.mutate({ academicYearId: selectedYearId, csvText: text });
+        }
+      };
+      reader.readAsText(file);
+    }
+  }
+
+  function runPreview() {
+    if (!selectedYearId) return;
+    if (importDraft.fileBase64 && importDraft.fileName) {
+      previewMut.mutate({
+        academicYearId: selectedYearId,
+        fileBase64: importDraft.fileBase64,
+        fileName: importDraft.fileName
+      });
+    } else if (importDraft.csvText.trim()) {
+      previewMut.mutate({ academicYearId: selectedYearId, csvText: importDraft.csvText });
+    }
+  }
+
+  function runCommit() {
+    if (!selectedYearId) return;
+    if (importDraft.fileBase64 && importDraft.fileName) {
+      commitMut.mutate({
+        academicYearId: selectedYearId,
+        fileBase64: importDraft.fileBase64,
+        fileName: importDraft.fileName,
+        skipErrors: importDraft.skipErrors
+      });
+    } else if (importDraft.csvText.trim()) {
+      commitMut.mutate({
+        academicYearId: selectedYearId,
+        csvText: importDraft.csvText,
+        skipErrors: importDraft.skipErrors
+      });
+    }
   }
 
   function downloadSampleCsv() {
@@ -188,20 +291,47 @@ export function StudentsPage() {
     URL.revokeObjectURL(url);
   }
 
+  function downloadErrorReport() {
+    const errRows = (importDraft.preview?.rows ?? []).filter((r) => r.errors.length > 0);
+    if (errRows.length === 0) return;
+    const header = 'row_number,reg_no,name,branch,section,year_of_study,dob,errors';
+    const lines = errRows.map((r) =>
+      [
+        r.rowNumber,
+        r.regNo,
+        `"${(r.name || '').replace(/"/g, '""')}"`,
+        r.branchCode,
+        r.sectionName,
+        r.yearOfStudy,
+        r.dob,
+        `"${r.errors.join('; ').replace(/"/g, '""')}"`
+      ].join(',')
+    );
+    const blob = new Blob([[header, ...lines].join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'student_import_errors.csv';
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
   function handleCreateStudent(e: React.FormEvent) {
     e.preventDefault();
     setAddError(null);
     addStudentMut.mutate({
       academicYearId: selectedYearId,
-      regNo,
-      name,
-      branchId: formBranchId,
-      sectionId: formSectionId,
-      yearOfStudy: formYear,
-      dob,
-      email: email || undefined
+      regNo: addDraft.regNo,
+      name: addDraft.name,
+      branchId: addDraft.formBranchId,
+      sectionId: addDraft.formSectionId,
+      yearOfStudy: addDraft.formYear,
+      dob: addDraft.dob,
+      email: addDraft.email || undefined
     });
   }
+
+  const hasUploadPayload = Boolean(importDraft.csvText.trim() || importDraft.fileBase64);
 
   return (
     <div className="space-y-6">
@@ -209,7 +339,7 @@ export function StudentsPage() {
         <div>
           <h1 className="text-2xl font-bold text-slate-900">Students</h1>
           <p className="text-sm text-slate-600 mt-1">
-            Manage student rosters per academic year or bulk-import via CSV with row-level validation.
+            Manage student rosters per academic year or bulk-import via CSV / Excel (.xlsx) with row-level verification.
           </p>
         </div>
 
@@ -219,7 +349,6 @@ export function StudentsPage() {
             onChange={(e) => {
               setSelectedYearId(e.target.value);
               setPage(1);
-              setPreview(null);
             }}
             className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
           >
@@ -249,7 +378,10 @@ export function StudentsPage() {
                 }`}
               >
                 <Upload className="h-3.5 w-3.5" />
-                CSV Import
+                CSV / Excel Import
+                {hasUploadPayload && (
+                  <span className="ml-1 h-2 w-2 rounded-full bg-amber-400" title="Unsaved import draft" />
+                )}
               </button>
               <button
                 type="button"
@@ -400,30 +532,64 @@ export function StudentsPage() {
         </div>
       )}
 
-      {/* TAB 2: CSV IMPORT WITH PREVIEW AND ROW ERRORS */}
+      {/* TAB 2: CSV / EXCEL IMPORT WITH PERSISTED PREVIEW AND VERIFICATION */}
       {tab === 'import' && isAdmin && (
         <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="font-semibold text-slate-900">Bulk CSV Student Import</h2>
+              <h2 className="font-semibold text-slate-900">Bulk CSV / Excel (.xlsx) Student Import</h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Columns: <code className="bg-slate-100 px-1 rounded">reg_no, name, branch, section, year_of_study, dob (YYYY-MM-DD), email (optional)</code>
+                Columns: <code className="bg-slate-100 px-1 rounded">reg_no, name, branch, section, year_of_study, dob (YYYY-MM-DD), email (optional)</code>. Your uploaded file and preview stay saved if you navigate to Branches &amp; Sections.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={downloadSampleCsv}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-            >
-              <Download className="h-3.5 w-3.5" />
-              Sample CSV
-            </button>
+            <div className="flex items-center gap-2">
+              {hasUploadPayload && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    resetImportDraft();
+                    setImportError(null);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Clear Draft
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={downloadSampleCsv}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Sample CSV
+              </button>
+            </div>
           </div>
 
-          {importMessage && (
-            <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
-              <CheckCircle2 className="h-4 w-4 shrink-0" />
-              {importMessage}
+          {importDraft.lastCommit && (
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-4 space-y-2 text-sm text-emerald-900">
+              <div className="flex items-center gap-2 font-semibold">
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" />
+                Import Completed &amp; Verified in Database
+              </div>
+              <div className="flex flex-wrap gap-3 text-xs">
+                <span>Total Rows: <strong>{importDraft.lastCommit.totalRows}</strong></span>
+                <span>Inserted: <strong>{importDraft.lastCommit.insertedCount}</strong></span>
+                {importDraft.lastCommit.verifiedCount !== undefined && (
+                  <span>Verified in DB: <strong>{importDraft.lastCommit.verifiedCount}</strong></span>
+                )}
+                <span>Failed / Skipped: <strong>{importDraft.lastCommit.skippedErrorRows}</strong></span>
+              </div>
+              {importDraft.lastCommit.failedRows && importDraft.lastCommit.failedRows.length > 0 && (
+                <ul className="list-disc pl-5 text-xs text-red-700 space-y-0.5 pt-1">
+                  {importDraft.lastCommit.failedRows.slice(0, 10).map((fr) => (
+                    <li key={fr.rowNumber}>
+                      Row #{fr.rowNumber} ({fr.regNo || 'No RegNo'}): {fr.errors.join('; ')}
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
           )}
 
@@ -435,74 +601,128 @@ export function StudentsPage() {
           )}
 
           <div className="space-y-3">
-            <input
-              type="file"
-              accept=".csv,text/csv"
-              onChange={handleFileUpload}
-              className="block text-sm text-slate-600 file:mr-4 file:rounded-lg file:border-0 file:bg-indigo-50 file:px-3 file:py-2 file:text-xs file:font-semibold file:text-indigo-700 hover:file:bg-indigo-100"
-            />
-            <textarea
-              rows={6}
-              placeholder="Or paste CSV rows here..."
-              value={csvText}
-              onChange={(e) => {
-                setCsvText(e.target.value);
-                setPreview(null);
-              }}
-              className="w-full rounded-lg border border-slate-300 p-3 font-mono text-xs"
-            />
+            <div className="flex flex-wrap items-center gap-3">
+              <input
+                type="file"
+                accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                onChange={handleFileUpload}
+                className="block text-sm text-slate-600 file:mr-4 file:rounded-lg file:border-0 file:bg-indigo-50 file:px-3 file:py-2 file:text-xs file:font-semibold file:text-indigo-700 hover:file:bg-indigo-100"
+              />
+              {importDraft.fileName && (
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 border border-indigo-200 px-3 py-1 text-xs font-medium text-indigo-800">
+                  <FileSpreadsheet className="h-3.5 w-3.5" />
+                  Loaded file: {importDraft.fileName}
+                </span>
+              )}
+            </div>
+
+            {!importDraft.fileBase64 && (
+              <textarea
+                rows={5}
+                placeholder="Or paste CSV rows here..."
+                value={importDraft.csvText}
+                onChange={(e) =>
+                  setImportDraft((prev) => ({
+                    ...prev,
+                    csvText: e.target.value,
+                    preview: null,
+                    lastCommit: null
+                  }))
+                }
+                className="w-full rounded-lg border border-slate-300 p-3 font-mono text-xs"
+              />
+            )}
+
             <div className="flex flex-wrap items-center gap-3">
               <button
                 type="button"
-                disabled={!csvText.trim() || !selectedYearId || previewMut.isPending}
-                onClick={() => previewMut.mutate({ academicYearId: selectedYearId, csvText })}
+                disabled={!hasUploadPayload || !selectedYearId || previewMut.isPending}
+                onClick={runPreview}
                 className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
               >
-                {previewMut.isPending ? 'Validating...' : 'Preview & Validate'}
+                {previewMut.isPending ? 'Validating...' : 'Re-Validate & Preview'}
               </button>
+              <span className="text-xs text-slate-500">
+                Tip: If a branch or section is missing, create it in Branches &amp; Sections and click &ldquo;Re-Validate &amp; Preview&rdquo; — your uploaded file stays loaded.
+              </span>
             </div>
           </div>
 
-          {preview && (
+          {importDraft.preview && (
             <div className="space-y-4 pt-4 border-t border-slate-200">
+              {importDraft.preview.detectedColumns && importDraft.preview.detectedColumns.length > 0 && (
+                <div className="rounded-lg bg-slate-50 border border-slate-200 p-3">
+                  <p className="text-xs font-semibold text-slate-700 mb-1.5">
+                    Detected Column Mapping (Uploaded File → Database Field):
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {importDraft.preview.detectedColumns.map((col, idx) => (
+                      <span
+                        key={idx}
+                        className="inline-flex items-center gap-1 rounded bg-white border border-slate-200 px-2 py-0.5 text-[11px] font-mono text-slate-700"
+                      >
+                        {col.sourceHeader} → <strong className="text-indigo-700">{col.mappedField}</strong>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-3 text-sm">
+                <div className="flex flex-wrap items-center gap-2 text-sm">
                   <span className="px-2.5 py-1 rounded-lg bg-slate-100 font-medium">
-                    Total: {preview.totalRows}
+                    Total: {importDraft.preview.totalRows}
                   </span>
                   <span className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 font-medium">
-                    Valid: {preview.validCount}
+                    Valid: {importDraft.preview.validCount}
                   </span>
                   <span className="px-2.5 py-1 rounded-lg bg-red-50 text-red-700 font-medium">
-                    Errors: {preview.errorCount}
+                    Failed: {importDraft.preview.errorCount}
                   </span>
+                  {(importDraft.preview.duplicateCount ?? 0) > 0 && (
+                    <span className="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-800 font-medium">
+                      Duplicates: {importDraft.preview.duplicateCount}
+                    </span>
+                  )}
                 </div>
 
-                <div className="flex items-center gap-3">
-                  {preview.errorCount > 0 && preview.validCount > 0 && (
+                <div className="flex flex-wrap items-center gap-3">
+                  {importDraft.preview.errorCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={downloadErrorReport}
+                      className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-100"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Download Error CSV
+                    </button>
+                  )}
+                  {importDraft.preview.errorCount > 0 && importDraft.preview.validCount > 0 && (
                     <label className="inline-flex items-center gap-2 text-xs text-slate-700">
                       <input
                         type="checkbox"
-                        checked={skipErrors}
-                        onChange={(e) => setSkipErrors(e.target.checked)}
+                        checked={importDraft.skipErrors}
+                        onChange={(e) =>
+                          setImportDraft((prev) => ({ ...prev, skipErrors: e.target.checked }))
+                        }
                         className="rounded border-slate-300 text-indigo-600"
                       />
-                      Skip error rows & import {preview.validCount} valid
+                      Skip error rows &amp; import {importDraft.preview.validCount} valid
                     </label>
                   )}
                   <button
                     type="button"
                     disabled={
                       commitMut.isPending ||
-                      preview.validCount === 0 ||
-                      (preview.errorCount > 0 && !skipErrors)
+                      importDraft.preview.validCount === 0 ||
+                      (importDraft.preview.errorCount > 0 && !importDraft.skipErrors)
                     }
-                    onClick={() =>
-                      commitMut.mutate({ academicYearId: selectedYearId, csvText, skipErrors })
-                    }
+                    onClick={runCommit}
                     className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-40"
                   >
-                    {commitMut.isPending ? 'Importing...' : `Import ${preview.validCount} Students`}
+                    {commitMut.isPending
+                      ? 'Importing...'
+                      : `Import ${importDraft.preview.validCount} Students`}
                   </button>
                 </div>
               </div>
@@ -511,7 +731,7 @@ export function StudentsPage() {
                 <table className="w-full text-xs text-left">
                   <thead className="bg-slate-50 border-b border-slate-200 sticky top-0">
                     <tr>
-                      <th className="px-3 py-2">CSV Row</th>
+                      <th className="px-3 py-2">Row #</th>
                       <th className="px-3 py-2">Reg. No</th>
                       <th className="px-3 py-2">Name</th>
                       <th className="px-3 py-2">Branch / Sec / Yr</th>
@@ -520,7 +740,7 @@ export function StudentsPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
-                    {preview.rows.map((row) => {
+                    {importDraft.preview.rows.map((row) => {
                       const hasErr = row.errors.length > 0;
                       return (
                         <tr key={row.rowNumber} className={hasErr ? 'bg-red-50/70' : 'bg-white'}>
@@ -559,7 +779,20 @@ export function StudentsPage() {
           onSubmit={handleCreateStudent}
           className="bg-white rounded-xl border border-slate-200 shadow-sm p-6 space-y-4 max-w-2xl"
         >
-          <h2 className="font-semibold text-slate-900">Add Student</h2>
+          <div className="flex items-center justify-between">
+            <h2 className="font-semibold text-slate-900">Add Student</h2>
+            <button
+              type="button"
+              onClick={() => {
+                resetAddDraft();
+                setAddError(null);
+              }}
+              className="text-xs text-slate-500 hover:text-slate-700 inline-flex items-center gap-1"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              Reset
+            </button>
+          </div>
           {addError && (
             <p className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
               {addError}
@@ -572,8 +805,8 @@ export function StudentsPage() {
                 type="text"
                 required
                 placeholder="24CSE101"
-                value={regNo}
-                onChange={(e) => setRegNo(e.target.value)}
+                value={addDraft.regNo}
+                onChange={(e) => setAddDraft((p) => ({ ...p, regNo: e.target.value }))}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
             </div>
@@ -582,8 +815,8 @@ export function StudentsPage() {
               <input
                 type="text"
                 required
-                value={name}
-                onChange={(e) => setName(e.target.value)}
+                value={addDraft.name}
+                onChange={(e) => setAddDraft((p) => ({ ...p, name: e.target.value }))}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
             </div>
@@ -591,8 +824,8 @@ export function StudentsPage() {
               <label className="block text-xs font-medium text-slate-700 mb-1">Branch</label>
               <select
                 required
-                value={formBranchId}
-                onChange={(e) => setFormBranchId(e.target.value)}
+                value={addDraft.formBranchId}
+                onChange={(e) => setAddDraft((p) => ({ ...p, formBranchId: e.target.value }))}
                 className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
               >
                 <option value="">Select branch...</option>
@@ -606,8 +839,8 @@ export function StudentsPage() {
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Year of Study</label>
               <select
-                value={formYear}
-                onChange={(e) => setFormYear(Number(e.target.value))}
+                value={addDraft.formYear}
+                onChange={(e) => setAddDraft((p) => ({ ...p, formYear: Number(e.target.value) }))}
                 className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
               >
                 {[1, 2, 3, 4].map((yr) => (
@@ -621,8 +854,8 @@ export function StudentsPage() {
               <label className="block text-xs font-medium text-slate-700 mb-1">Section</label>
               <select
                 required
-                value={formSectionId}
-                onChange={(e) => setFormSectionId(e.target.value)}
+                value={addDraft.formSectionId}
+                onChange={(e) => setAddDraft((p) => ({ ...p, formSectionId: e.target.value }))}
                 className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
               >
                 <option value="">Select section...</option>
@@ -638,8 +871,8 @@ export function StudentsPage() {
               <input
                 type="date"
                 required
-                value={dob}
-                onChange={(e) => setDob(e.target.value)}
+                value={addDraft.dob}
+                onChange={(e) => setAddDraft((p) => ({ ...p, dob: e.target.value }))}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
             </div>
@@ -649,8 +882,8 @@ export function StudentsPage() {
               </label>
               <input
                 type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                value={addDraft.email}
+                onChange={(e) => setAddDraft((p) => ({ ...p, email: e.target.value }))}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
             </div>

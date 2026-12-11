@@ -1,5 +1,5 @@
 import React from 'react';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Navigate, Outlet, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { AppLayout } from './components/AppLayout';
@@ -24,18 +24,18 @@ const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       retry: 1,
-      staleTime: 30_000
+      staleTime: 60_000,
+      refetchOnWindowFocus: false
     }
   }
 });
 
-function ProtectedRoute({
-  children,
-  allowedRoles
-}: {
-  children: React.ReactNode;
-  allowedRoles?: Array<'ADMIN' | 'EXAM_CELL' | 'FACULTY'>;
-}) {
+/**
+ * Shared authenticated layout route so AppLayout (header, sidebar, workspace
+ * shell) stays mounted when navigating between workspace sections instead of
+ * unmounting/remounting on every route switch.
+ */
+function ProtectedShell() {
   const { user, loading } = useAuth();
 
   if (loading) {
@@ -50,11 +50,25 @@ function ProtectedRoute({
     return <Navigate to="/login" replace />;
   }
 
-  if (allowedRoles && !allowedRoles.includes(user.role)) {
+  return (
+    <AppLayout>
+      <Outlet />
+    </AppLayout>
+  );
+}
+
+function RoleGuard({
+  allowedRoles,
+  children
+}: {
+  allowedRoles: Array<'ADMIN' | 'EXAM_CELL' | 'FACULTY'>;
+  children: React.ReactNode;
+}) {
+  const { user } = useAuth();
+  if (!user || !allowedRoles.includes(user.role)) {
     return <Navigate to="/" replace />;
   }
-
-  return <AppLayout>{children}</AppLayout>;
+  return <>{children}</>;
 }
 
 function PublicOnlyRoute({ children }: { children: React.ReactNode }) {
@@ -83,118 +97,115 @@ export function App() {
               }
             />
             <Route path="/student-lookup" element={<StudentLookupPage />} />
-            <Route
-              path="/"
-              element={
-                <ProtectedRoute>
-                  <DashboardPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/admin/academic-years"
-              element={
-                <ProtectedRoute allowedRoles={['ADMIN', 'EXAM_CELL']}>
-                  <AcademicYearsPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/admin/branches"
-              element={
-                <ProtectedRoute allowedRoles={['ADMIN', 'EXAM_CELL']}>
-                  <BranchesSectionsPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/admin/students"
-              element={
-                <ProtectedRoute allowedRoles={['ADMIN', 'EXAM_CELL']}>
-                  <StudentsPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/admin/detentions"
-              element={
-                <ProtectedRoute allowedRoles={['ADMIN', 'EXAM_CELL']}>
-                  <DetentionsPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/admin/classrooms"
-              element={
-                <ProtectedRoute allowedRoles={['ADMIN', 'EXAM_CELL']}>
-                  <ClassroomsPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/admin/faculty"
-              element={
-                <ProtectedRoute allowedRoles={['ADMIN', 'EXAM_CELL']}>
-                  <FacultyPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/seating-plans"
-              element={
-                <ProtectedRoute allowedRoles={['ADMIN', 'EXAM_CELL', 'FACULTY']}>
-                  <SeatingPlansIndexPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/exams"
-              element={
-                <ProtectedRoute allowedRoles={['ADMIN', 'EXAM_CELL', 'FACULTY']}>
-                  <ExamsListPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/exams/new"
-              element={
-                <ProtectedRoute allowedRoles={['ADMIN', 'EXAM_CELL']}>
-                  <CreateExamPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/exams/:id"
-              element={
-                <ProtectedRoute allowedRoles={['ADMIN', 'EXAM_CELL', 'FACULTY']}>
-                  <ExamDetailPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/plans/:planId/layout"
-              element={
-                <ProtectedRoute allowedRoles={['ADMIN', 'EXAM_CELL', 'FACULTY']}>
-                  <PlanLayoutPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/notifications"
-              element={
-                <ProtectedRoute allowedRoles={['ADMIN', 'EXAM_CELL']}>
-                  <NotificationsPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/audit-logs"
-              element={
-                <ProtectedRoute allowedRoles={['ADMIN', 'EXAM_CELL']}>
-                  <AuditLogsPage />
-                </ProtectedRoute>
-              }
-            />
+
+            <Route element={<ProtectedShell />}>
+              <Route path="/" element={<DashboardPage />} />
+              <Route
+                path="/admin/academic-years"
+                element={
+                  <RoleGuard allowedRoles={['ADMIN', 'EXAM_CELL']}>
+                    <AcademicYearsPage />
+                  </RoleGuard>
+                }
+              />
+              <Route
+                path="/admin/branches"
+                element={
+                  <RoleGuard allowedRoles={['ADMIN', 'EXAM_CELL']}>
+                    <BranchesSectionsPage />
+                  </RoleGuard>
+                }
+              />
+              <Route
+                path="/admin/students"
+                element={
+                  <RoleGuard allowedRoles={['ADMIN', 'EXAM_CELL']}>
+                    <StudentsPage />
+                  </RoleGuard>
+                }
+              />
+              <Route
+                path="/admin/detentions"
+                element={
+                  <RoleGuard allowedRoles={['ADMIN', 'EXAM_CELL']}>
+                    <DetentionsPage />
+                  </RoleGuard>
+                }
+              />
+              <Route
+                path="/admin/classrooms"
+                element={
+                  <RoleGuard allowedRoles={['ADMIN', 'EXAM_CELL']}>
+                    <ClassroomsPage />
+                  </RoleGuard>
+                }
+              />
+              <Route
+                path="/admin/faculty"
+                element={
+                  <RoleGuard allowedRoles={['ADMIN', 'EXAM_CELL']}>
+                    <FacultyPage />
+                  </RoleGuard>
+                }
+              />
+              <Route
+                path="/seating-plans"
+                element={
+                  <RoleGuard allowedRoles={['ADMIN', 'EXAM_CELL', 'FACULTY']}>
+                    <SeatingPlansIndexPage />
+                  </RoleGuard>
+                }
+              />
+              <Route
+                path="/exams"
+                element={
+                  <RoleGuard allowedRoles={['ADMIN', 'EXAM_CELL', 'FACULTY']}>
+                    <ExamsListPage />
+                  </RoleGuard>
+                }
+              />
+              <Route
+                path="/exams/new"
+                element={
+                  <RoleGuard allowedRoles={['ADMIN', 'EXAM_CELL']}>
+                    <CreateExamPage />
+                  </RoleGuard>
+                }
+              />
+              <Route
+                path="/exams/:id"
+                element={
+                  <RoleGuard allowedRoles={['ADMIN', 'EXAM_CELL', 'FACULTY']}>
+                    <ExamDetailPage />
+                  </RoleGuard>
+                }
+              />
+              <Route
+                path="/plans/:planId/layout"
+                element={
+                  <RoleGuard allowedRoles={['ADMIN', 'EXAM_CELL', 'FACULTY']}>
+                    <PlanLayoutPage />
+                  </RoleGuard>
+                }
+              />
+              <Route
+                path="/notifications"
+                element={
+                  <RoleGuard allowedRoles={['ADMIN', 'EXAM_CELL']}>
+                    <NotificationsPage />
+                  </RoleGuard>
+                }
+              />
+              <Route
+                path="/audit-logs"
+                element={
+                  <RoleGuard allowedRoles={['ADMIN', 'EXAM_CELL']}>
+                    <AuditLogsPage />
+                  </RoleGuard>
+                }
+              />
+            </Route>
+
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </BrowserRouter>
