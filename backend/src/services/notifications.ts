@@ -1,8 +1,34 @@
 import { getPrisma } from '../db/prisma.js';
+import { getEnv } from '../config/env.js';
+import { normalizeE164Phone } from '../lib/phone.js';
 import { sendEmail, type EmailAttachment } from './mailer.js';
+import { sendWhatsApp } from './whatsapp.js';
 import { loadPlanReportBundle } from './reportData.js';
 import { generateStudentWisePdf } from './reportGenerators.js';
 import type { RoomSnapshotEntry } from '../routes/plans.js';
+
+function formatExamTypeLabel(type: string): string {
+  switch (type) {
+    case 'MID1':
+      return 'Mid-1';
+    case 'MID2':
+      return 'Mid-2';
+    case 'SEMESTER':
+      return 'Semester';
+    case 'SUPPLEMENTARY':
+      return 'Supplementary';
+    default:
+      return type || 'Examination';
+  }
+}
+
+function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
 
 async function buildHodEmailPayload(params: {
   planId: string;
@@ -13,6 +39,7 @@ async function buildHodEmailPayload(params: {
   const bundle = await loadPlanReportBundle(params.planId, { branchId: params.branchId });
   if (!bundle || bundle.allocations.length === 0) return null;
 
+  const env = getEnv();
   const pdfBuffer = await generateStudentWisePdf(bundle);
   const replacementNotice = params.replacesVersion
     ? `IMPORTANT: This updated seating plan (Version ${bundle.version}) REPLACES Version ${params.replacesVersion}.\n\n`
@@ -31,7 +58,7 @@ async function buildHodEmailPayload(params: {
     `Dear HOD (${params.branchCode}),`,
     '',
     replacementNotice +
-      `The seating plan for ${bundle.exam.name} (${bundle.exam.date}, ${bundle.exam.session}, ${bundle.exam.startTime}–${bundle.exam.endTime}) has been published.`,
+      `The seating plan for ${bundle.exam.name} (${bundle.exam.date}, ${bundle.exam.session}, ${bundle.exam.startTime}–${bundle.exam.endTime}) at ${env.COLLEGE_NAME} has been published.`,
     '',
     `Branch: ${params.branchCode} ONLY (${bundle.allocations.length} student(s))`,
     'Room Summary:',
@@ -40,7 +67,7 @@ async function buildHodEmailPayload(params: {
     'The student-wise seating list for your branch is attached as a PDF.',
     '',
     'Regards,',
-    'SmartSeat Examination Cell'
+    `${env.COLLEGE_NAME} — Examination Cell`
   ].join('\n');
 
   return {
@@ -56,77 +83,265 @@ async function buildHodEmailPayload(params: {
   };
 }
 
-function buildInvigilatorEmailPayload(params: {
+export interface InvigilatorNotificationPayload {
+  subject: string;
+  text: string;
+  html: string;
+  whatsappBody: string;
+  templateParams: string[];
+}
+
+function formatRoomsShort(rooms: RoomSnapshotEntry[]): string {
+  return rooms.map((r) => `Room ${r.name} (${r.building}, Floor ${r.floor})`).join('; ');
+}
+
+export function buildInvigilatorDutyPayload(params: {
+  facultyName: string;
   examName: string;
+  examType: string;
   examDate: string;
   session: string;
   startTime: string;
   endTime: string;
   version: number;
   replacesVersion: number | null;
-  room: RoomSnapshotEntry;
-}): { subject: string; text: string } {
+  rooms: RoomSnapshotEntry[];
+}): InvigilatorNotificationPayload {
+  const collegeName = getEnv().COLLEGE_NAME;
+  const examTypeLabel = formatExamTypeLabel(params.examType);
+  const timeRange = `${params.startTime} – ${params.endTime} (${params.session})`;
+  const roomNames = params.rooms.map((r) => r.name).join(', ');
+  const roomsDetailed = formatRoomsShort(params.rooms);
+
+  const replacementPrefix = params.replacesVersion
+    ? `[UPDATED v${params.version} — Replaces v${params.replacesVersion}] `
+    : '';
   const replacementNotice = params.replacesVersion
     ? `IMPORTANT: This updated room assignment (Version ${params.version}) REPLACES Version ${params.replacesVersion}.\n\n`
     : '';
 
-  const subjectPrefix = params.replacesVersion
-    ? `[UPDATED v${params.version} — Replaces v${params.replacesVersion}]`
-    : `[Invigilation Duty v${params.version}]`;
+  const subject = `${replacementPrefix}Invigilation Duty – ${examTypeLabel} – ${params.examDate}`;
 
-  // STRICT RULE: Room, floor, building, date, session, time ONLY. NO student lists.
+  // Plain-text fallback (STRICT RULE: room/building/floor/date/session/time ONLY, NO student lists)
+  const roomLines = params.rooms.map(
+    (r) => `  • Room ${r.name} — ${r.building}, Floor ${r.floor}`
+  );
   const text = [
-    `Dear ${params.room.invigilatorName ?? 'Faculty Member'},`,
+    `Dear ${params.facultyName},`,
     '',
-    replacementNotice + `You are assigned invigilation duty for ${params.examName}.`,
+    replacementNotice +
+      `You have been assigned as Invigilator for ${examTypeLabel} (${params.examName}) at ${collegeName}.`,
     '',
-    `Building: ${params.room.building}`,
-    `Floor:    ${params.room.floor}`,
-    `Room:     ${params.room.name}`,
     `Date:     ${params.examDate}`,
     `Session:  ${params.session}`,
     `Time:     ${params.startTime} – ${params.endTime}`,
+    `Room:     ${roomNames}`,
+    'Assigned Room(s):',
+    ...roomLines,
     '',
-    'Please report to the Examination Cell 20 minutes prior to the session.',
+    'Please report 20 minutes before the exam. Contact the Examination Cell for any queries.',
     '',
     'Regards,',
-    'SmartSeat Examination Cell'
+    `${collegeName} — Examination Cell`
   ].join('\n');
 
+  const htmlRoomRows = params.rooms
+    .map(
+      (r) =>
+        `<tr>
+          <td style="padding:8px 12px;border:1px solid #e2e8f0;font-weight:600;">Room ${escapeHtml(r.name)}</td>
+          <td style="padding:8px 12px;border:1px solid #e2e8f0;">${escapeHtml(r.building)}</td>
+          <td style="padding:8px 12px;border:1px solid #e2e8f0;">Floor ${r.floor}</td>
+        </tr>`
+    )
+    .join('');
+
+  const html = `<!doctype html>
+<html>
+<body style="font-family:Arial,Helvetica,sans-serif;color:#0f172a;background:#f8fafc;padding:24px;">
+  <div style="max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;">
+    <div style="background:#059669;color:#ffffff;padding:18px 24px;">
+      <h2 style="margin:0;font-size:18px;">${escapeHtml(collegeName)}</h2>
+      <p style="margin:4px 0 0;font-size:13px;opacity:0.95;">Examination Cell — Invigilation Duty Notice</p>
+    </div>
+    <div style="padding:24px;font-size:14px;line-height:1.6;">
+      <p style="margin-top:0;">Dear <strong>${escapeHtml(params.facultyName)}</strong>,</p>
+      ${
+        params.replacesVersion
+          ? `<div style="background:#fef3c7;border:1px solid #f59e0b;border-radius:8px;padding:10px 14px;margin-bottom:14px;color:#92400e;font-size:13px;">
+              <strong>Updated Assignment:</strong> Version ${params.version} replaces Version ${params.replacesVersion}.
+            </div>`
+          : ''
+      }
+      <p>You have been assigned as <strong>Invigilator</strong> for <strong>${escapeHtml(examTypeLabel)}</strong> (${escapeHtml(params.examName)}).</p>
+      <table style="width:100%;border-collapse:collapse;margin:14px 0;font-size:13px;">
+        <tr><td style="padding:6px 10px;background:#f1f5f9;font-weight:600;width:120px;">Date</td><td style="padding:6px 10px;border:1px solid #e2e8f0;">${escapeHtml(params.examDate)}</td></tr>
+        <tr><td style="padding:6px 10px;background:#f1f5f9;font-weight:600;">Time / Session</td><td style="padding:6px 10px;border:1px solid #e2e8f0;">${escapeHtml(timeRange)}</td></tr>
+      </table>
+      <p style="margin-bottom:6px;font-weight:600;">Assigned Room(s):</p>
+      <table style="width:100%;border-collapse:collapse;margin-bottom:16px;font-size:13px;">
+        <thead>
+          <tr style="background:#ecfdf5;text-align:left;">
+            <th style="padding:8px 12px;border:1px solid #e2e8f0;">Room</th>
+            <th style="padding:8px 12px;border:1px solid #e2e8f0;">Building / Block</th>
+            <th style="padding:8px 12px;border:1px solid #e2e8f0;">Floor</th>
+          </tr>
+        </thead>
+        <tbody>${htmlRoomRows}</tbody>
+      </table>
+      <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;padding:12px 14px;color:#166534;font-size:13px;">
+        Please report <strong>20 minutes before the exam</strong>. Contact the Examination Cell for any queries.
+      </div>
+      <p style="margin-top:18px;margin-bottom:0;font-size:13px;color:#475569;">
+        Regards,<br/><strong>${escapeHtml(collegeName)} — Examination Cell</strong>
+      </p>
+    </div>
+  </div>
+</body>
+</html>`;
+
+  const whatsappBody = `Dear ${params.facultyName}, you have been assigned as Invigilator for ${examTypeLabel} at ${collegeName}. Date: ${params.examDate} | Time: ${timeRange}. Room: ${roomsDetailed}. Please report 20 minutes before the exam. Contact the Exam Cell for any queries. - Exam Cell`;
+
   return {
-    subject: `${subjectPrefix} Room ${params.room.name} Duty — ${params.examName}`,
-    text
+    subject,
+    text,
+    html,
+    whatsappBody,
+    templateParams: [
+      params.facultyName,
+      examTypeLabel,
+      collegeName,
+      params.examDate,
+      timeRange,
+      roomsDetailed
+    ]
   };
 }
 
-async function deliverAndLog(params: {
+export function buildInvigilatorCancellationPayload(params: {
+  facultyName: string;
+  examName: string;
+  examType: string;
+  examDate: string;
+  session: string;
+  startTime: string;
+  endTime: string;
+  previousRooms: RoomSnapshotEntry[];
+}): InvigilatorNotificationPayload {
+  const collegeName = getEnv().COLLEGE_NAME;
+  const examTypeLabel = formatExamTypeLabel(params.examType);
+  const timeRange = `${params.startTime} – ${params.endTime} (${params.session})`;
+  const roomsDetailed = formatRoomsShort(params.previousRooms);
+
+  const subject = `Invigilation Duty Cancelled – ${examTypeLabel} – ${params.examDate}`;
+  const text = [
+    `Dear ${params.facultyName},`,
+    '',
+    `Your invigilation duty for ${examTypeLabel} (${params.examName}) at ${collegeName} has been CANCELLED following a seating plan revision.`,
+    '',
+    `Date:          ${params.examDate}`,
+    `Time:          ${timeRange}`,
+    `Previous Room: ${roomsDetailed}`,
+    '',
+    'You are no longer required to report for this session. Contact the Examination Cell for any queries.',
+    '',
+    'Regards,',
+    `${collegeName} — Examination Cell`
+  ].join('\n');
+
+  const html = `<!doctype html>
+<html>
+<body style="font-family:Arial,Helvetica,sans-serif;color:#0f172a;background:#f8fafc;padding:24px;">
+  <div style="max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;">
+    <div style="background:#dc2626;color:#ffffff;padding:18px 24px;">
+      <h2 style="margin:0;font-size:18px;">${escapeHtml(collegeName)}</h2>
+      <p style="margin:4px 0 0;font-size:13px;opacity:0.95;">Examination Cell — Invigilation Duty Cancelled</p>
+    </div>
+    <div style="padding:24px;font-size:14px;line-height:1.6;">
+      <p style="margin-top:0;">Dear <strong>${escapeHtml(params.facultyName)}</strong>,</p>
+      <p>Your invigilation duty for <strong>${escapeHtml(examTypeLabel)}</strong> (${escapeHtml(params.examName)}) on <strong>${escapeHtml(params.examDate)}</strong> (${escapeHtml(timeRange)}) for <strong>${escapeHtml(roomsDetailed)}</strong> has been <strong>cancelled</strong> following an updated seating plan.</p>
+      <p style="font-size:13px;color:#475569;">Please contact the Examination Cell if you have any questions.</p>
+      <p style="margin-top:18px;margin-bottom:0;font-size:13px;color:#475569;">
+        Regards,<br/><strong>${escapeHtml(collegeName)} — Examination Cell</strong>
+      </p>
+    </div>
+  </div>
+</body>
+</html>`;
+
+  const whatsappBody = `Dear ${params.facultyName}, your Invigilation duty for ${examTypeLabel} at ${collegeName} on ${params.examDate} (${timeRange}) for ${roomsDetailed} has been CANCELLED. Please contact the Exam Cell for any queries. - Exam Cell`;
+
+  return {
+    subject,
+    text,
+    html,
+    whatsappBody,
+    templateParams: [
+      params.facultyName,
+      examTypeLabel,
+      collegeName,
+      params.examDate,
+      timeRange,
+      roomsDetailed
+    ]
+  };
+}
+
+async function deliverEmailAndLog(params: {
   examId: string | null;
   planId: string | null;
-  recipientEmail: string;
+  facultyId?: string | null;
+  recipientEmail: string | null;
   recipientRole: string;
   notificationType: string;
   subject: string;
   text: string;
+  html?: string;
   attachments?: EmailAttachment[];
 }): Promise<void> {
   const prisma = getPrisma();
+  const email = params.recipientEmail?.trim() || '';
+
+  if (!email) {
+    await prisma.notificationLog.create({
+      data: {
+        examId: params.examId,
+        planId: params.planId,
+        facultyId: params.facultyId ?? null,
+        channel: 'EMAIL',
+        recipientEmail: '',
+        recipientRole: params.recipientRole,
+        notificationType: params.notificationType,
+        subject: params.subject,
+        messageBody: params.text,
+        status: 'SKIPPED',
+        errorMessage: 'Skipped Email: no email address on file for faculty'
+      }
+    });
+    return;
+  }
+
   const log = await prisma.notificationLog.create({
     data: {
       examId: params.examId,
       planId: params.planId,
-      recipientEmail: params.recipientEmail,
+      facultyId: params.facultyId ?? null,
+      channel: 'EMAIL',
+      recipientEmail: email,
       recipientRole: params.recipientRole,
       notificationType: params.notificationType,
       subject: params.subject,
+      messageBody: params.text,
       status: 'PENDING'
     }
   });
 
   try {
     await sendEmail({
-      to: params.recipientEmail,
+      to: email,
       subject: params.subject,
       text: params.text,
+      html: params.html,
       attachments: params.attachments
     });
     await prisma.notificationLog.update({
@@ -144,10 +359,116 @@ async function deliverAndLog(params: {
   }
 }
 
+async function deliverWhatsAppAndLog(params: {
+  examId: string | null;
+  planId: string | null;
+  facultyId?: string | null;
+  rawPhone: string | null | undefined;
+  recipientRole: string;
+  notificationType: string;
+  subject: string;
+  body: string;
+  templateParams?: string[];
+}): Promise<void> {
+  const prisma = getPrisma();
+  const phoneCheck = normalizeE164Phone(params.rawPhone);
+
+  if (!phoneCheck.valid || !phoneCheck.normalized) {
+    await prisma.notificationLog.create({
+      data: {
+        examId: params.examId,
+        planId: params.planId,
+        facultyId: params.facultyId ?? null,
+        channel: 'WHATSAPP',
+        recipientEmail: '',
+        recipientPhone: params.rawPhone?.trim() || null,
+        recipientRole: params.recipientRole,
+        notificationType: params.notificationType,
+        subject: params.subject,
+        messageBody: params.body,
+        status: 'SKIPPED',
+        errorMessage: phoneCheck.error ?? 'Skipped WhatsApp: no phone number on file for faculty'
+      }
+    });
+    return;
+  }
+
+  const log = await prisma.notificationLog.create({
+    data: {
+      examId: params.examId,
+      planId: params.planId,
+      facultyId: params.facultyId ?? null,
+      channel: 'WHATSAPP',
+      recipientEmail: '',
+      recipientPhone: phoneCheck.normalized,
+      recipientRole: params.recipientRole,
+      notificationType: params.notificationType,
+      subject: params.subject,
+      messageBody: params.body,
+      status: 'PENDING'
+    }
+  });
+
+  try {
+    await sendWhatsApp({
+      to: phoneCheck.normalized,
+      body: params.body,
+      templateParams: params.templateParams
+    });
+    await prisma.notificationLog.update({
+      where: { id: log.id },
+      data: { status: 'SENT', sentAt: new Date(), errorMessage: null }
+    });
+  } catch (err) {
+    await prisma.notificationLog.update({
+      where: { id: log.id },
+      data: {
+        status: 'FAILED',
+        errorMessage: err instanceof Error ? err.message : 'WhatsApp delivery error'
+      }
+    });
+  }
+}
+
+function groupRoomsByInvigilator(
+  snapshot: RoomSnapshotEntry[]
+): Map<string, { facultyId: string | null; fallbackName: string; fallbackEmail: string | null; rooms: RoomSnapshotEntry[] }> {
+  const map = new Map<
+    string,
+    { facultyId: string | null; fallbackName: string; fallbackEmail: string | null; rooms: RoomSnapshotEntry[] }
+  >();
+  for (const room of snapshot) {
+    const key = room.invigilatorId || room.invigilatorEmail;
+    if (!key) continue;
+    const existing = map.get(key);
+    if (existing) {
+      existing.rooms.push(room);
+    } else {
+      map.set(key, {
+        facultyId: room.invigilatorId ?? null,
+        fallbackName: room.invigilatorName ?? 'Faculty Member',
+        fallbackEmail: room.invigilatorEmail ?? null,
+        rooms: [room]
+      });
+    }
+  }
+  return map;
+}
+
+function roomSetSignature(rooms: RoomSnapshotEntry[]): string {
+  return rooms
+    .map((r) => `${r.roomId}:${r.name}:${r.building}:${r.floor}`)
+    .sort()
+    .join('|');
+}
+
 /**
- * Triggered after a seating plan is published.
- * Sends branch-scoped emails (+ PDF attachment) to participating HODs
- * and room-only duty emails (NO student lists) to assigned invigilators.
+ * Triggered ONLY when a seating plan is published.
+ * 1. Sends branch-scoped PDF emails to participating HODs.
+ * 2. Sends ONE combined Email + ONE WhatsApp message per invigilator listing all their assigned rooms.
+ * 3. On re-publish (replacesVersion !== null), diffs against the previous published plan:
+ *    - notifies ONLY invigilators whose assignment was added/changed
+ *    - sends a cancellation Email + WhatsApp to removed invigilators
  */
 export async function dispatchPublishNotifications(params: {
   examId: string;
@@ -179,7 +500,7 @@ export async function dispatchPublishNotifications(params: {
   }
   const branchIds = Array.from(branchMap.keys());
 
-  // 1. Find HODs for participating branches in 1 query
+  // 1. Send branch-scoped PDF emails to participating HODs
   const hods =
     branchIds.length > 0
       ? await prisma.faculty.findMany({
@@ -203,9 +524,10 @@ export async function dispatchPublishNotifications(params: {
     });
     if (!payload) continue;
 
-    await deliverAndLog({
+    await deliverEmailAndLog({
       examId: plan.examId,
       planId: plan.id,
+      facultyId: hod.id,
       recipientEmail: hod.email,
       recipientRole: `HOD:${branchCode}`,
       notificationType: params.replacesVersion ? 'PLAN_REVISED_HOD' : 'PLAN_PUBLISHED_HOD',
@@ -215,34 +537,151 @@ export async function dispatchPublishNotifications(params: {
     });
   }
 
-  // 2. Send room-only duty emails to assigned invigilators
-  const roomSnapshot = (plan.roomSnapshotJson as unknown as RoomSnapshotEntry[]) ?? [];
+  // 2. Group invigilator assignments (current plan vs previous published plan if re-publishing)
+  const currentSnapshot = (plan.roomSnapshotJson as unknown as RoomSnapshotEntry[]) ?? [];
+  const currentByInv = groupRoomsByInvigilator(currentSnapshot);
+
+  let previousByInv = new Map<
+    string,
+    { facultyId: string | null; fallbackName: string; fallbackEmail: string | null; rooms: RoomSnapshotEntry[] }
+  >();
+  if (params.replacesVersion !== null) {
+    const prevPlan = await prisma.seatingPlan.findFirst({
+      where: { examId: plan.examId, version: params.replacesVersion },
+      select: { roomSnapshotJson: true }
+    });
+    if (prevPlan) {
+      const prevSnap = (prevPlan.roomSnapshotJson as unknown as RoomSnapshotEntry[]) ?? [];
+      previousByInv = groupRoomsByInvigilator(prevSnap);
+    }
+  }
+
+  // Fetch fresh Faculty contact records so edited emails/phones are always used
+  const allFacultyIds = Array.from(
+    new Set(
+      [...currentByInv.values(), ...previousByInv.values()]
+        .map((v) => v.facultyId)
+        .filter((id): id is string => Boolean(id))
+    )
+  );
+  const freshFaculty =
+    allFacultyIds.length > 0
+      ? await prisma.faculty.findMany({
+          where: { id: { in: allFacultyIds } },
+          select: { id: true, name: true, email: true, phone: true }
+        })
+      : [];
+  const facultyById = new Map(freshFaculty.map((f) => [f.id, f]));
+
   const examDate = plan.exam.date.toISOString().slice(0, 10);
 
-  for (const room of roomSnapshot) {
-    if (!room.invigilatorEmail) continue;
-    const payload = buildInvigilatorEmailPayload({
+  // 2a. Notify new or changed invigilators
+  for (const [key, entry] of currentByInv.entries()) {
+    const prevEntry = previousByInv.get(key);
+    if (
+      params.replacesVersion !== null &&
+      prevEntry &&
+      roomSetSignature(prevEntry.rooms) === roomSetSignature(entry.rooms)
+    ) {
+      // Unchanged assignment on re-publish — skip redundant notification
+      continue;
+    }
+
+    const fresh = entry.facultyId ? facultyById.get(entry.facultyId) : undefined;
+    const facultyName = fresh?.name ?? entry.fallbackName;
+    const facultyEmail = fresh?.email ?? entry.fallbackEmail;
+    const facultyPhone = fresh?.phone ?? null;
+
+    const payload = buildInvigilatorDutyPayload({
+      facultyName,
       examName: plan.exam.name,
+      examType: plan.exam.type,
       examDate,
       session: plan.exam.session,
       startTime: plan.exam.startTime,
       endTime: plan.exam.endTime,
       version: params.version,
       replacesVersion: params.replacesVersion,
-      room
+      rooms: entry.rooms
     });
 
-    await deliverAndLog({
+    const roleTag = `INVIGILATOR:${entry.rooms.map((r) => r.name).join(',')}`;
+    const notifType = params.replacesVersion
+      ? 'PLAN_REVISED_INVIGILATOR'
+      : 'PLAN_PUBLISHED_INVIGILATOR';
+
+    await deliverEmailAndLog({
       examId: plan.examId,
       planId: plan.id,
-      recipientEmail: room.invigilatorEmail,
-      recipientRole: `INVIGILATOR:${room.name}`,
-      notificationType: params.replacesVersion
-        ? 'PLAN_REVISED_INVIGILATOR'
-        : 'PLAN_PUBLISHED_INVIGILATOR',
+      facultyId: fresh?.id ?? entry.facultyId,
+      recipientEmail: facultyEmail,
+      recipientRole: roleTag,
+      notificationType: notifType,
       subject: payload.subject,
-      text: payload.text
+      text: payload.text,
+      html: payload.html
     });
+
+    await deliverWhatsAppAndLog({
+      examId: plan.examId,
+      planId: plan.id,
+      facultyId: fresh?.id ?? entry.facultyId,
+      rawPhone: facultyPhone,
+      recipientRole: roleTag,
+      notificationType: notifType,
+      subject: payload.subject,
+      body: payload.whatsappBody,
+      templateParams: payload.templateParams
+    });
+  }
+
+  // 2b. On re-publish, notify removed invigilators that their duty was cancelled
+  if (params.replacesVersion !== null) {
+    for (const [key, prevEntry] of previousByInv.entries()) {
+      if (currentByInv.has(key)) continue;
+
+      const fresh = prevEntry.facultyId ? facultyById.get(prevEntry.facultyId) : undefined;
+      const facultyName = fresh?.name ?? prevEntry.fallbackName;
+      const facultyEmail = fresh?.email ?? prevEntry.fallbackEmail;
+      const facultyPhone = fresh?.phone ?? null;
+
+      const cancelPayload = buildInvigilatorCancellationPayload({
+        facultyName,
+        examName: plan.exam.name,
+        examType: plan.exam.type,
+        examDate,
+        session: plan.exam.session,
+        startTime: plan.exam.startTime,
+        endTime: plan.exam.endTime,
+        previousRooms: prevEntry.rooms
+      });
+
+      const roleTag = `INVIGILATOR:${prevEntry.rooms.map((r) => r.name).join(',')}`;
+
+      await deliverEmailAndLog({
+        examId: plan.examId,
+        planId: plan.id,
+        facultyId: fresh?.id ?? prevEntry.facultyId,
+        recipientEmail: facultyEmail,
+        recipientRole: roleTag,
+        notificationType: 'PLAN_CANCELLED_INVIGILATOR',
+        subject: cancelPayload.subject,
+        text: cancelPayload.text,
+        html: cancelPayload.html
+      });
+
+      await deliverWhatsAppAndLog({
+        examId: plan.examId,
+        planId: plan.id,
+        facultyId: fresh?.id ?? prevEntry.facultyId,
+        rawPhone: facultyPhone,
+        recipientRole: roleTag,
+        notificationType: 'PLAN_CANCELLED_INVIGILATOR',
+        subject: cancelPayload.subject,
+        body: cancelPayload.whatsappBody,
+        templateParams: cancelPayload.templateParams
+      });
+    }
   }
 }
 
@@ -251,28 +690,77 @@ export async function retryNotificationById(notificationId: string) {
   const log = await prisma.notificationLog.findUnique({
     where: { id: notificationId },
     include: {
+      faculty: { select: { id: true, name: true, email: true, phone: true, branchId: true } },
       plan: {
         include: {
-          exam: { select: { name: true, date: true, session: true, startTime: true, endTime: true } }
+          exam: {
+            select: { name: true, type: true, date: true, session: true, startTime: true, endTime: true }
+          }
         }
       }
     }
   });
   if (!log) return null;
 
-  let text = `Retry delivery for notification: ${log.subject}`;
+  if (log.channel === 'WHATSAPP') {
+    const rawPhone = log.faculty?.phone ?? log.recipientPhone;
+    const phoneCheck = normalizeE164Phone(rawPhone);
+    if (!phoneCheck.valid || !phoneCheck.normalized) {
+      return prisma.notificationLog.update({
+        where: { id: log.id },
+        data: {
+          status: 'FAILED',
+          retryCount: log.retryCount + 1,
+          errorMessage: phoneCheck.error ?? 'No valid phone number on file for faculty'
+        }
+      });
+    }
+
+    const body = log.messageBody || log.subject;
+    try {
+      await sendWhatsApp({ to: phoneCheck.normalized, body });
+      return await prisma.notificationLog.update({
+        where: { id: log.id },
+        data: {
+          recipientPhone: phoneCheck.normalized,
+          status: 'RETRIED',
+          retryCount: log.retryCount + 1,
+          sentAt: new Date(),
+          errorMessage: null
+        }
+      });
+    } catch (err) {
+      return await prisma.notificationLog.update({
+        where: { id: log.id },
+        data: {
+          status: 'FAILED',
+          retryCount: log.retryCount + 1,
+          errorMessage: err instanceof Error ? err.message : 'WhatsApp retry failed'
+        }
+      });
+    }
+  }
+
+  // EMAIL retry — prefer fresh faculty email if linked
+  const targetEmail = log.faculty?.email || log.recipientEmail;
+  let text = log.messageBody || `Retry delivery for notification: ${log.subject}`;
+  let html: string | undefined;
   let attachments: EmailAttachment[] | undefined;
 
   if (log.plan && log.notificationType.includes('HOD')) {
     const branchCode = log.recipientRole.split(':')[1];
-    const faculty = await prisma.faculty.findUnique({
-      where: { email: log.recipientEmail },
-      select: { branchId: true }
-    });
-    if (faculty?.branchId && branchCode) {
+    const branchId =
+      log.faculty?.branchId ??
+      (
+        await prisma.faculty.findUnique({
+          where: { email: targetEmail },
+          select: { branchId: true }
+        })
+      )?.branchId;
+    if (branchId && branchCode) {
       const rebuilt = await buildHodEmailPayload({
         planId: log.plan.id,
-        branchId: faculty.branchId,
+        branchId,
         branchCode,
         replacesVersion: log.plan.version > 1 ? log.plan.version - 1 : null
       });
@@ -282,102 +770,150 @@ export async function retryNotificationById(notificationId: string) {
       }
     }
   } else if (log.plan && log.notificationType.includes('INVIGILATOR')) {
-    const roomName = log.recipientRole.split(':')[1];
+    const roomNames = (log.recipientRole.split(':')[1] ?? '').split(',').filter(Boolean);
     const snapshot = (log.plan.roomSnapshotJson as unknown as RoomSnapshotEntry[]) ?? [];
-    const room = snapshot.find((r) => r.name === roomName);
-    if (room) {
-      const rebuilt = buildInvigilatorEmailPayload({
+    const matchedRooms = snapshot.filter((r) => roomNames.includes(r.name));
+    if (matchedRooms.length > 0 && log.notificationType !== 'PLAN_CANCELLED_INVIGILATOR') {
+      const rebuilt = buildInvigilatorDutyPayload({
+        facultyName: log.faculty?.name ?? matchedRooms[0].invigilatorName ?? 'Faculty Member',
         examName: log.plan.exam.name,
+        examType: log.plan.exam.type,
         examDate: log.plan.exam.date.toISOString().slice(0, 10),
         session: log.plan.exam.session,
         startTime: log.plan.exam.startTime,
         endTime: log.plan.exam.endTime,
         version: log.plan.version,
         replacesVersion: log.plan.version > 1 ? log.plan.version - 1 : null,
-        room
+        rooms: matchedRooms
       });
       text = rebuilt.text;
+      html = rebuilt.html;
     }
   }
 
   try {
     await sendEmail({
-      to: log.recipientEmail,
+      to: targetEmail,
       subject: log.subject,
       text,
+      html,
       attachments
     });
-
-    return prisma.notificationLog.update({
+    return await prisma.notificationLog.update({
       where: { id: log.id },
       data: {
+        recipientEmail: targetEmail,
         status: 'RETRIED',
-        retryCount: { increment: 1 },
+        retryCount: log.retryCount + 1,
         sentAt: new Date(),
         errorMessage: null
       }
     });
   } catch (err) {
-    return prisma.notificationLog.update({
+    return await prisma.notificationLog.update({
       where: { id: log.id },
       data: {
         status: 'FAILED',
-        retryCount: { increment: 1 },
-        errorMessage: err instanceof Error ? err.message : 'Retry SMTP error'
+        retryCount: log.retryCount + 1,
+        errorMessage: err instanceof Error ? err.message : 'SMTP retry failed'
       }
     });
   }
 }
 
-/**
- * Used in Phase 10: Alerts all active EXAM_CELL users via email when student/detention/classroom
- * data changes after one or more exams have already been published. Never modifies published plans.
- */
+export async function getPlanNotificationSummary(planId: string) {
+  const prisma = getPrisma();
+  const logs = await prisma.notificationLog.findMany({
+    where: { planId, notificationType: { contains: 'INVIGILATOR' } },
+    orderBy: { createdAt: 'desc' },
+    include: {
+      faculty: { select: { id: true, name: true, email: true, phone: true } }
+    }
+  });
+
+  const invigilatorKeys = new Set<string>();
+  const email = { sent: 0, failed: 0, skipped: 0, pending: 0 };
+  const whatsapp = { sent: 0, failed: 0, skipped: 0, pending: 0 };
+  const warnings: string[] = [];
+
+  for (const log of logs) {
+    invigilatorKeys.add(log.facultyId || log.recipientEmail || log.recipientPhone || log.id);
+    const bucket = log.channel === 'WHATSAPP' ? whatsapp : email;
+    if (log.status === 'SENT' || log.status === 'RETRIED') bucket.sent += 1;
+    else if (log.status === 'FAILED') bucket.failed += 1;
+    else if (log.status === 'SKIPPED') {
+      bucket.skipped += 1;
+      if (log.errorMessage) {
+        const who = log.faculty?.name || log.recipientRole;
+        warnings.push(`${who}: ${log.errorMessage}`);
+      }
+    } else {
+      bucket.pending += 1;
+    }
+  }
+
+  const env = getEnv();
+  return {
+    planId,
+    invigilatorCount: invigilatorKeys.size,
+    email,
+    whatsapp,
+    warnings,
+    deliveryMode: {
+      email: env.SMTP_HOST ? ('smtp' as const) : ('console' as const),
+      whatsapp: env.WHATSAPP_PROVIDER
+    },
+    logs
+  };
+}
+
 export async function sendPostPublishChangeAlert(params: {
   changeType: string;
   summary: string;
-  affectedExams: Array<{ examId: string; examName: string; date: string; session: string; version: number }>;
-}): Promise<number> {
-  if (params.affectedExams.length === 0) return 0;
-
+  affectedExams: Array<{
+    examId: string;
+    examName: string;
+    date: string;
+    session: string;
+    version: number;
+  }>;
+}): Promise<void> {
+  if (params.affectedExams.length === 0) return;
   const prisma = getPrisma();
   const examCellUsers = await prisma.user.findMany({
     where: { role: 'EXAM_CELL', isActive: true },
-    select: { email: true, name: true }
+    select: { email: true }
   });
+  if (examCellUsers.length === 0) return;
 
   const examLines = params.affectedExams.map(
-    (e) => `- ${e.examName} (${e.date} ${e.session}, Published v${e.version})`
+    (e) => `- ${e.examName} (${e.date}, ${e.session}) — Published v${e.version}`
   );
+  const subject = `[Action Required] Post-Publish Data Change (${params.changeType})`;
+  const text = [
+    'Dear Examination Cell,',
+    '',
+    `A master data change occurred that may affect published seating plan(s):`,
+    params.summary,
+    '',
+    'Affected Published Examination(s):',
+    ...examLines,
+    '',
+    'Published plans are NEVER silently modified. Please review and regenerate a new version if needed.',
+    '',
+    'Regards,',
+    `${getEnv().COLLEGE_NAME} — SmartSeat`
+  ].join('\n');
 
-  let sentCount = 0;
-  for (const recipient of examCellUsers) {
-    const subject = `[ACTION REQUIRED] Data changed after publish: ${params.changeType}`;
-    const text = [
-      `Dear ${recipient.name},`,
-      '',
-      `A post-publish data change occurred: ${params.summary}`,
-      '',
-      'Affected published exam(s) (NOT modified automatically):',
-      ...examLines,
-      '',
-      'Please review the affected exam(s) in SmartSeat and generate a new seating plan version if required.',
-      '',
-      'Regards,',
-      'SmartSeat Automated Monitor'
-    ].join('\n');
-
-    await deliverAndLog({
+  for (const user of examCellUsers) {
+    await deliverEmailAndLog({
       examId: params.affectedExams[0].examId,
       planId: null,
-      recipientEmail: recipient.email,
+      recipientEmail: user.email,
       recipientRole: 'EXAM_CELL',
       notificationType: 'POST_PUBLISH_CHANGE_ALERT',
       subject,
       text
     });
-    sentCount++;
   }
-
-  return sentCount;
 }

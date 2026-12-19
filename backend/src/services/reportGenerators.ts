@@ -273,12 +273,14 @@ function renderRoomBenchGridPage(
         .text(`B${benchNo}`, x + 4, y + 3, { width: colWidth - 8, lineBreak: false });
 
       if (seated.length > 0) {
-        doc.font('Helvetica').fontSize(7.5).fillColor('#0f172a');
+        const regFontSize = colWidth < 115 ? 6.5 : 7.5;
+        const lineStep = Math.max(8, Math.min(10, (cellH - 14) / Math.max(1, seated.length)));
+        doc.font('Helvetica').fontSize(regFontSize).fillColor('#0f172a');
         seated.forEach((st, idx) => {
-          doc.text(`${st.regNo} (${st.branchCode})`, x + 4, y + 13 + idx * 10, {
+          doc.text(`${st.regNo} (${st.branchCode})`, x + 4, y + 12 + idx * lineStep, {
             width: colWidth - 8,
-            ellipsis: true,
-            lineBreak: false
+            ellipsis: false,
+            lineBreak: true
           });
         });
       } else {

@@ -166,7 +166,7 @@ describe('Phase 8 Email Notifications (HOD branch PDF, Invigilator room-only, Re
     expect(retriedEmails[0].text).not.toContain('24CSE001');
     expect(retriedEmails[0].attachments).toBeUndefined();
 
-    // Publish Version 2 -> emails clearly say it REPLACES Version 1
+    // Publish Version 2 -> HOD gets replacement notice; unchanged invigilator is NOT redundantly re-notified
     const v2Emails: EmailMessage[] = [];
     setTestEmailSender(async (msg) => {
       v2Emails.push(msg);
@@ -192,8 +192,10 @@ describe('Phase 8 Email Notifications (HOD branch PDF, Invigilator room-only, Re
       payload: { confirmed: true }
     });
 
-    expect(v2Emails).toHaveLength(2);
-    expect(v2Emails.every((m) => m.subject.includes('Replaces v1'))).toBe(true);
-    expect(v2Emails.every((m) => m.text.includes('REPLACES Version 1'))).toBe(true);
+    // Only HOD CSE is emailed because Anjali's room assignment did not change between v1 and v2
+    expect(v2Emails).toHaveLength(1);
+    expect(v2Emails[0].to).toBe('hod.cse@smartseat.edu');
+    expect(v2Emails[0].subject).toContain('Replaces v1');
+    expect(v2Emails[0].text).toContain('REPLACES Version 1');
   });
 });

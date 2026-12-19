@@ -37,7 +37,16 @@ const envSchema = z.object({
     .transform((v) => v === 'true'),
   SMTP_USER: z.string().optional().default(''),
   SMTP_PASS: z.string().optional().default(''),
-  SMTP_FROM: z.string().optional().default('SmartSeat Exam Cell <examcell@college.edu>')
+  SMTP_FROM: z.string().optional().default('SmartSeat Exam Cell <examcell@college.edu>'),
+  COLLEGE_NAME: z.string().optional().default('SmartSeat College of Engineering'),
+  WHATSAPP_PROVIDER: z.enum(['console', 'meta', 'twilio']).optional().default('console'),
+  WHATSAPP_META_TOKEN: z.string().optional().default(''),
+  WHATSAPP_META_PHONE_NUMBER_ID: z.string().optional().default(''),
+  WHATSAPP_META_TEMPLATE_NAME: z.string().optional().default('invigilation_duty_notice'),
+  WHATSAPP_META_TEMPLATE_LANG: z.string().optional().default('en'),
+  TWILIO_ACCOUNT_SID: z.string().optional().default(''),
+  TWILIO_AUTH_TOKEN: z.string().optional().default(''),
+  TWILIO_WHATSAPP_FROM: z.string().optional().default('')
 });
 
 export type Env = z.infer<typeof envSchema>;

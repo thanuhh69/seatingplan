@@ -17,6 +17,7 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import {
   approvePlan,
+  fetchPlanNotificationSummary,
   fetchPlanOverview,
   fetchRoomLayout,
   manualAssignSeat,
@@ -25,6 +26,8 @@ import {
   manualReplaceSeat,
   manualUnblockBench,
   publishPlan,
+  resendPlanNotifications,
+  retryNotificationLog,
   searchRollInPlan,
   type BenchCell
 } from '../../lib/layoutApi';
@@ -74,10 +77,43 @@ export function PlanLayoutPage() {
     enabled: Boolean(planId && activeRoomId)
   });
 
+  const isPublishedPlan = overviewQuery.data?.plan.status === 'PUBLISHED';
+  const notifSummaryQuery = useQuery({
+    queryKey: ['plan-notification-summary', planId],
+    queryFn: () => fetchPlanNotificationSummary(planId!),
+    enabled: Boolean(planId && isPublishedPlan && canEditRole),
+    refetchInterval: (q) => {
+      const data = q.state.data;
+      if (!data) return 2000;
+      const hasPending = data.email.pending > 0 || data.whatsapp.pending > 0;
+      return hasPending ? 2000 : false;
+    }
+  });
+
+  const resendNotifMut = useMutation({
+    mutationFn: (notificationId: string) => retryNotificationLog(notificationId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['plan-notification-summary', planId] });
+      void queryClient.invalidateQueries({ queryKey: ['notifications'] });
+    },
+    onError: (err) => setActionError(err instanceof ApiError ? err.message : 'Resend failed')
+  });
+
+  const resendAllPlanNotifMut = useMutation({
+    mutationFn: () => resendPlanNotifications(planId!),
+    onSuccess: () => {
+      setStatusNotice('Invigilator notifications (Email & WhatsApp) dispatched.');
+      void queryClient.invalidateQueries({ queryKey: ['plan-notification-summary', planId] });
+      void queryClient.invalidateQueries({ queryKey: ['notifications'] });
+    },
+    onError: (err) => setActionError(err instanceof ApiError ? err.message : 'Dispatch failed')
+  });
+
   const invalidateAll = () => {
     setActionError(null);
     void queryClient.invalidateQueries({ queryKey: ['plan-overview', planId] });
     void queryClient.invalidateQueries({ queryKey: ['room-layout', planId, activeRoomId] });
+    void queryClient.invalidateQueries({ queryKey: ['plan-notification-summary', planId] });
   };
 
   const assignMut = useMutation({
@@ -434,6 +470,108 @@ export function PlanLayoutPage() {
         </div>
       )}
 
+      {/* Post-Publish Invigilator Notification Summary (Email + WhatsApp) */}
+      {isPublishedPlan && canEditRole && notifSummaryQuery.data && notifSummaryQuery.data.invigilatorCount > 0 && (
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 text-sm text-emerald-950 font-semibold">
+              <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+              <span>
+                Notified {notifSummaryQuery.data.invigilatorCount} invigilator(s) — Email:{' '}
+                {notifSummaryQuery.data.email.sent} ✓
+                {notifSummaryQuery.data.email.failed > 0
+                  ? `, ${notifSummaryQuery.data.email.failed} failed`
+                  : ''}
+                {notifSummaryQuery.data.email.skipped > 0
+                  ? `, ${notifSummaryQuery.data.email.skipped} skipped`
+                  : ''}{' '}
+                | WhatsApp: {notifSummaryQuery.data.whatsapp.sent} ✓
+                {notifSummaryQuery.data.whatsapp.failed > 0
+                  ? `, ${notifSummaryQuery.data.whatsapp.failed} failed`
+                  : ''}
+                {notifSummaryQuery.data.whatsapp.skipped > 0
+                  ? `, ${notifSummaryQuery.data.whatsapp.skipped} skipped`
+                  : ''}
+              </span>
+            </div>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                disabled={resendAllPlanNotifMut.isPending}
+                onClick={() => resendAllPlanNotifMut.mutate()}
+                className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-white px-2.5 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
+              >
+                <RefreshCw className="h-3 w-3" />
+                {resendAllPlanNotifMut.isPending ? 'Sending...' : 'Resend to Invigilators'}
+              </button>
+              <Link
+                to="/notifications"
+                className="text-xs font-semibold text-emerald-800 underline hover:text-emerald-950"
+              >
+                View full delivery log
+              </Link>
+            </div>
+          </div>
+
+          {(notifSummaryQuery.data.deliveryMode?.email === 'console' ||
+            notifSummaryQuery.data.deliveryMode?.whatsapp === 'console') && (
+            <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950">
+              <strong>Demo Mode Active:</strong>{' '}
+              {notifSummaryQuery.data.deliveryMode?.email === 'console' &&
+              notifSummaryQuery.data.deliveryMode?.whatsapp === 'console'
+                ? 'SMTP (Email) and WhatsApp credentials are not configured in .env yet.'
+                : notifSummaryQuery.data.deliveryMode?.email === 'console'
+                ? 'SMTP (Email) credentials are not configured in .env yet.'
+                : 'WhatsApp provider credentials (Twilio/Meta) are not configured in .env yet.'}{' '}
+              Messages were printed to the backend terminal instead of sent to real inboxes/phones. Add your credentials in <code>.env</code>, restart the backend, and click <strong>Resend to Invigilators</strong>.
+            </div>
+          )}
+
+          {notifSummaryQuery.data.warnings.length > 0 && (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 space-y-0.5">
+              {notifSummaryQuery.data.warnings.map((w, idx) => (
+                <p key={idx}>⚠ {w}</p>
+              ))}
+            </div>
+          )}
+
+          {notifSummaryQuery.data.logs.some((l) => l.status === 'FAILED') && (
+            <div className="space-y-1.5 pt-1">
+              {notifSummaryQuery.data.logs
+                .filter((l) => l.status === 'FAILED')
+                .map((log) => (
+                  <div
+                    key={log.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-200 bg-white px-3 py-2 text-xs"
+                  >
+                    <div>
+                      <span className="font-bold text-red-700">[{log.channel}]</span>{' '}
+                      <span className="font-semibold text-slate-900">
+                        {log.faculty?.name || log.recipientRole}
+                      </span>{' '}
+                      <span className="text-slate-500">
+                        ({log.channel === 'WHATSAPP' ? log.recipientPhone || 'No phone' : log.recipientEmail})
+                      </span>
+                      {log.errorMessage && (
+                        <span className="text-red-600 ml-2">— {log.errorMessage}</span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={resendNotifMut.isPending}
+                      onClick={() => resendNotifMut.mutate(log.id)}
+                      className="inline-flex items-center gap-1 rounded bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                    >
+                      <RefreshCw className="h-3 w-3" />
+                      Resend
+                    </button>
+                  </div>
+                ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Strictly TWO-COLOUR Legend + Counters */}
       {layout && (
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -483,7 +621,12 @@ export function PlanLayoutPage() {
                     Room {layout.room.name} — {layout.room.building}, Floor {layout.room.floor}
                   </h2>
                   <p className="text-xs text-slate-500">
-                    {layout.room.type === 'DRAWING_HALL' ? 'Drawing Hall' : 'Normal Classroom'} ·{' '}
+                    {layout.room.type === 'DRAWING_HALL'
+                      ? 'Drawing Hall'
+                      : layout.room.type === 'SEMINAR_HALL'
+                      ? 'Seminar Hall'
+                      : 'Normal Classroom'}{' '}
+                    ·{' '}
                     {layout.columns.length} Columns ·{' '}
                     Max {Math.max(...layout.columns.map((c) => c.benchCount))} Rows ·{' '}
                     {layout.room.effectivePerBench} seat(s)/bench · Invigilator:{' '}
@@ -505,9 +648,15 @@ export function PlanLayoutPage() {
 
               {/* Aisle-Separated Bench Columns with Individual Movie-Ticket Seat Slots */}
               <div
-                className="grid gap-5"
+                className="grid gap-4"
                 style={{
-                  gridTemplateColumns: `repeat(${layout.columns.length}, minmax(200px, 1fr))`
+                  gridTemplateColumns: `repeat(${layout.columns.length}, minmax(${
+                    layout.room.effectivePerBench >= 3
+                      ? 295
+                      : layout.room.effectivePerBench === 2
+                      ? 230
+                      : 165
+                  }px, 1fr))`
                 }}
               >
                 {layout.columns.map((col) => (
@@ -578,7 +727,14 @@ export function PlanLayoutPage() {
                               return (
                                 <div
                                   key={seatNo}
-                                  className={`rounded-lg border px-1.5 py-1.5 text-center transition-colors ${
+                                  title={
+                                    occupant
+                                      ? `${occupant.regNo} — ${occupant.name} (${occupant.branchCode}-${occupant.sectionName}${
+                                          occupant.subjectCode ? `, ${occupant.subjectCode}` : ''
+                                        })`
+                                      : `Seat ${seatNo}: Empty`
+                                  }
+                                  className={`rounded-lg border px-1.5 py-1.5 text-center transition-colors min-w-0 ${
                                     seatOccupied
                                       ? 'bg-emerald-500 border-emerald-700 text-white shadow-sm'
                                       : 'bg-red-500 border-red-700 text-white/95'
@@ -589,10 +745,13 @@ export function PlanLayoutPage() {
                                   </div>
                                   {occupant ? (
                                     <>
-                                      <div className="font-mono text-[10px] font-extrabold leading-tight truncate">
+                                      <div
+                                        className="font-mono font-extrabold leading-tight break-all whitespace-normal"
+                                        style={{ fontSize: 'clamp(10px, 0.78vw, 12px)' }}
+                                      >
                                         {occupant.regNo}
                                       </div>
-                                      <div className="text-[9px] opacity-90 truncate">
+                                      <div className="text-[9px] opacity-90 break-words leading-tight mt-0.5">
                                         {occupant.branchCode}
                                         {occupant.subjectCode ? `·${occupant.subjectCode}` : ''}
                                       </div>
@@ -678,11 +837,16 @@ export function PlanLayoutPage() {
                         className="rounded-lg border border-slate-200 p-2.5 space-y-2"
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <div>
-                            <p className="font-mono text-xs font-bold text-slate-900">
+                          <div className="min-w-0">
+                            <p
+                              className="font-mono text-xs font-bold text-slate-900 break-all"
+                              title={`${st.regNo} — ${st.name} (${st.branchCode}-${st.sectionName}${
+                                st.subjectCode ? `, ${st.subjectCode}` : ''
+                              })`}
+                            >
                               Seat {st.seatNo}: {st.regNo}
                             </p>
-                            <p className="text-xs text-slate-600">
+                            <p className="text-xs text-slate-600 break-words">
                               {st.name} · {st.branchCode}-{st.sectionName} (Y{st.yearOfStudy})
                               {st.subjectCode ? ` · ${st.subjectCode}` : ''}
                             </p>

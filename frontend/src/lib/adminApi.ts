@@ -135,8 +135,12 @@ export interface ClassroomItem {
 
 export interface FacultyItem {
   id: string;
+  employeeId: string | null;
   name: string;
+  department: string | null;
+  designation: string | null;
   email: string;
+  phone: string | null;
   role: 'HOD' | 'INVIGILATOR' | 'FACULTY';
   branchId: string | null;
   userId: string | null;
@@ -336,18 +340,58 @@ export const deleteClassroom = (id: string) =>
   apiFetch<void>(`/admin/classrooms/${id}`, { method: 'DELETE' });
 
 // Faculty
+export interface FacultyListResponse extends PaginatedResponse<FacultyItem> {
+  departments?: string[];
+}
+
+export interface FacultyImportRowResult {
+  rowNumber: number;
+  employeeId: string;
+  name: string;
+  department: string | null;
+  designation: string | null;
+  email: string;
+  phone: string | null;
+  role: 'HOD' | 'INVIGILATOR' | 'FACULTY';
+  action: 'CREATE' | 'UPDATE' | 'ERROR';
+  existingFacultyId?: string;
+  errors: string[];
+}
+
+export interface FacultyImportPreviewResponse {
+  totalRows: number;
+  validCount: number;
+  createCount: number;
+  updateCount: number;
+  invalidCount: number;
+  rows: FacultyImportRowResult[];
+}
+
+export interface FacultyImportCommitResponse {
+  totalRows: number;
+  addedCount: number;
+  updatedCount: number;
+  skippedCount: number;
+  failedRows: FacultyImportRowResult[];
+}
+
 export const fetchFaculty = (params: {
   branchId?: string;
+  department?: string;
   role?: 'HOD' | 'INVIGILATOR' | 'FACULTY';
   search?: string;
   page?: number;
   pageSize?: number;
 } = {}) =>
-  apiFetch<PaginatedResponse<FacultyItem>>(`/admin/faculty${toQuery(params)}`);
+  apiFetch<FacultyListResponse>(`/admin/faculty${toQuery(params)}`);
 
 export const createFaculty = (body: {
+  employeeId?: string | null;
   name: string;
+  department?: string | null;
+  designation?: string | null;
   email: string;
+  phone?: string | null;
   role: 'HOD' | 'INVIGILATOR' | 'FACULTY';
   branchId?: string | null;
   password?: string;
@@ -364,8 +408,12 @@ export const createFaculty = (body: {
 export const updateFaculty = (
   id: string,
   body: Partial<{
+    employeeId: string | null;
     name: string;
+    department: string | null;
+    designation: string | null;
     email: string;
+    phone: string | null;
     role: 'HOD' | 'INVIGILATOR' | 'FACULTY';
     branchId: string | null;
     isActive: boolean;
@@ -385,3 +433,24 @@ export const updateFaculty = (
 
 export const deleteFaculty = (id: string) =>
   apiFetch<void>(`/admin/faculty/${id}`, { method: 'DELETE' });
+
+export const previewFacultyImport = (body: {
+  csvText?: string;
+  fileBase64?: string;
+  fileName?: string;
+}) =>
+  apiFetch<FacultyImportPreviewResponse>('/admin/faculty/import/preview', {
+    method: 'POST',
+    body: JSON.stringify(body)
+  });
+
+export const commitFacultyImport = (body: {
+  csvText?: string;
+  fileBase64?: string;
+  fileName?: string;
+  confirmUpsert?: boolean;
+}) =>
+  apiFetch<FacultyImportCommitResponse>('/admin/faculty/import/commit', {
+    method: 'POST',
+    body: JSON.stringify(body)
+  });

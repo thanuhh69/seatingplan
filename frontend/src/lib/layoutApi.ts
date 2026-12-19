@@ -122,6 +122,39 @@ export interface RoomLayoutResponse {
   }>;
 }
 
+export interface PlanNotificationSummary {
+  planId: string;
+  invigilatorCount: number;
+  email: { sent: number; failed: number; skipped: number; pending: number };
+  whatsapp: { sent: number; failed: number; skipped: number; pending: number };
+  warnings: string[];
+  deliveryMode?: {
+    email: 'smtp' | 'console';
+    whatsapp: 'meta' | 'twilio' | 'console';
+  };
+  logs: Array<{
+    id: string;
+    channel: 'EMAIL' | 'WHATSAPP';
+    recipientEmail: string;
+    recipientPhone: string | null;
+    recipientRole: string;
+    notificationType: string;
+    subject: string;
+    status: 'PENDING' | 'SENT' | 'FAILED' | 'SKIPPED' | 'RETRIED';
+    errorMessage: string | null;
+    faculty: { id: string; name: string; email: string; phone: string | null } | null;
+  }>;
+}
+
+export const fetchPlanNotificationSummary = (planId: string) =>
+  apiFetch<PlanNotificationSummary>(`/plans/${planId}/notifications/summary`);
+
+export const retryNotificationLog = (notificationId: string) =>
+  apiFetch(`/notifications/${notificationId}/retry`, { method: 'POST' });
+
+export const resendPlanNotifications = (planId: string) =>
+  apiFetch<PlanNotificationSummary>(`/plans/${planId}/notifications/resend`, { method: 'POST' });
+
 export const fetchPlanOverview = (planId: string) =>
   apiFetch<PlanOverviewResponse>(`/plans/${planId}/overview`);
 

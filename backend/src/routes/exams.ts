@@ -158,6 +158,8 @@ export async function computeExamDetailPayload(examId: string) {
       },
       select: {
         roomId: true,
+        invigilatorId: true,
+        room: { select: { name: true } },
         exam: { select: { id: true, name: true, type: true } }
       }
     })
@@ -227,15 +229,35 @@ export async function computeExamDetailPayload(examId: string) {
   allEligibleRegNos.sort();
   allDetainedRegNos.sort();
 
-  // Conflict lookup per classroom
+  // Conflict lookup per classroom & per invigilator across same date + session
   const bookingConflictsByRoom = new Map<string, Array<{ examId: string; examName: string }>>();
+  const busyInvigilators: Record<
+    string,
+    { examId: string; examName: string; roomName: string }
+  > = {};
   for (const b of sameSlotBookings) {
     const arr = bookingConflictsByRoom.get(b.roomId) ?? [];
     arr.push({ examId: b.exam.id, examName: b.exam.name });
     bookingConflictsByRoom.set(b.roomId, arr);
+
+    if (b.invigilatorId && !busyInvigilators[b.invigilatorId]) {
+      busyInvigilators[b.invigilatorId] = {
+        examId: b.exam.id,
+        examName: b.exam.name,
+        roomName: b.room.name
+      };
+    }
   }
 
   const selectedRoomMap = new Map(exam.rooms.map((er) => [er.roomId, er]));
+  const intraExamInvigilatorRooms = new Map<string, string[]>();
+  for (const er of exam.rooms) {
+    if (er.invigilatorId) {
+      const list = intraExamInvigilatorRooms.get(er.invigilatorId) ?? [];
+      list.push(er.room.name);
+      intraExamInvigilatorRooms.set(er.invigilatorId, list);
+    }
+  }
 
   const roomCatalog = allClassrooms.map((room) => {
     const eff = calculateEffectiveRoomCapacity({
@@ -263,6 +285,21 @@ export async function computeExamDetailPayload(examId: string) {
     }
 
     const selectedEntry = selectedRoomMap.get(room.id);
+    if (selectedEntry?.invigilatorId) {
+      const assignedRooms = intraExamInvigilatorRooms.get(selectedEntry.invigilatorId) ?? [];
+      if (assignedRooms.length > 1) {
+        const others = assignedRooms.filter((n) => n !== room.name).join(', ');
+        conflicts.push(
+          `Invigilator conflict: ${selectedEntry.invigilator?.name ?? 'Faculty'} is also assigned to ${others}`
+        );
+      }
+      const externalClash = busyInvigilators[selectedEntry.invigilatorId];
+      if (externalClash) {
+        conflicts.push(
+          `Invigilator conflict: ${selectedEntry.invigilator?.name ?? 'Faculty'} is booked in "${externalClash.examName}" (${externalClash.roomName})`
+        );
+      }
+    }
 
     return {
       ...room,
@@ -327,6 +364,7 @@ export async function computeExamDetailPayload(examId: string) {
     },
     rooms: roomCatalog,
     selectedRooms: selectedRoomsOrdered,
+    busyInvigilators,
     capacitySummary: {
       eligibleCount,
       selectedRoomCount: selectedRoomsOrdered.length,
@@ -548,29 +586,93 @@ export async function examRoutes(app: FastifyInstance): Promise<void> {
       }
 
       const uniqueRoomIds = Array.from(new Set(body.rooms.map((r) => r.roomId)));
-      const invigilatorByRoom = new Map(
-        body.rooms.map((r) => [r.roomId, r.invigilatorId ?? null])
+      const invigilatorByRoom = new Map<string, string | null>(
+        body.rooms.map((r) => [r.roomId, r.invigilatorId ? r.invigilatorId.trim() || null : null])
       );
 
-      // Load chosen classrooms and check same-date/session conflicts in 2 queries
-      const [classrooms, conflictingBookings] = await Promise.all([
-        uniqueRoomIds.length > 0
-          ? prisma.classroom.findMany({ where: { id: { in: uniqueRoomIds } } })
-          : Promise.resolve([]),
-        uniqueRoomIds.length > 0
-          ? prisma.examRoom.findMany({
-              where: {
-                roomId: { in: uniqueRoomIds },
-                examId: { not: exam.id },
-                exam: { date: exam.date, session: exam.session }
-              },
-              include: {
-                room: { select: { name: true } },
-                exam: { select: { name: true } }
-              }
-            })
-          : Promise.resolve([])
-      ]);
+      // 1. Enforce one invigilator = one room within the same exam
+      const roomsByInvigilator = new Map<string, string[]>();
+      for (const [roomId, invId] of invigilatorByRoom.entries()) {
+        if (!invId) continue;
+        const list = roomsByInvigilator.get(invId) ?? [];
+        list.push(roomId);
+        roomsByInvigilator.set(invId, list);
+      }
+      const duplicateInvIds = Array.from(roomsByInvigilator.entries()).filter(
+        ([, rIds]) => rIds.length > 1
+      );
+
+      const assignedInvigilatorIds = Array.from(roomsByInvigilator.keys());
+
+      // Load chosen classrooms, same-slot room conflicts, and same-slot invigilator conflicts
+      const [classrooms, conflictingBookings, conflictingInvigilators, duplicateFaculty] =
+        await Promise.all([
+          uniqueRoomIds.length > 0
+            ? prisma.classroom.findMany({ where: { id: { in: uniqueRoomIds } } })
+            : Promise.resolve([]),
+          uniqueRoomIds.length > 0
+            ? prisma.examRoom.findMany({
+                where: {
+                  roomId: { in: uniqueRoomIds },
+                  examId: { not: exam.id },
+                  exam: { date: exam.date, session: exam.session }
+                },
+                include: {
+                  room: { select: { name: true } },
+                  exam: { select: { name: true } }
+                }
+              })
+            : Promise.resolve([]),
+          assignedInvigilatorIds.length > 0
+            ? prisma.examRoom.findMany({
+                where: {
+                  invigilatorId: { in: assignedInvigilatorIds },
+                  examId: { not: exam.id },
+                  exam: { date: exam.date, session: exam.session }
+                },
+                include: {
+                  invigilator: { select: { id: true, name: true } },
+                  room: { select: { name: true } },
+                  exam: { select: { name: true } }
+                }
+              })
+            : Promise.resolve([]),
+          duplicateInvIds.length > 0
+            ? prisma.faculty.findMany({
+                where: { id: { in: duplicateInvIds.map(([id]) => id) } },
+                select: { id: true, name: true }
+              })
+            : Promise.resolve([])
+        ]);
+
+      if (duplicateInvIds.length > 0) {
+        const roomNameById = new Map(classrooms.map((c) => [c.id, c.name]));
+        const facultyNameById = new Map(duplicateFaculty.map((f) => [f.id, f.name]));
+        const details = duplicateInvIds
+          .map(([invId, rIds]) => {
+            const fname = facultyNameById.get(invId) ?? invId;
+            const rNames = rIds.map((rid) => roomNameById.get(rid) ?? rid).join(', ');
+            return `${fname} assigned to multiple rooms (${rNames})`;
+          })
+          .join('; ');
+        return reply.code(409).send({
+          error: 'InvigilatorConflict',
+          message: `One invigilator can only supervise one room per exam session: ${details}`
+        });
+      }
+
+      if (conflictingInvigilators.length > 0) {
+        const details = conflictingInvigilators
+          .map(
+            (c) =>
+              `${c.invigilator?.name ?? c.invigilatorId} is already assigned to room ${c.room.name} in "${c.exam.name}"`
+          )
+          .join('; ');
+        return reply.code(409).send({
+          error: 'InvigilatorConflict',
+          message: `Invigilator conflict on ${exam.date.toISOString().slice(0, 10)} ${exam.session}: ${details}`
+        });
+      }
 
       if (classrooms.length !== uniqueRoomIds.length) {
         return reply.code(400).send({

@@ -135,6 +135,64 @@ export async function publishRoutes(app: FastifyInstance): Promise<void> {
           );
         }
 
+        // Enforce one invigilator = one room per exam date + session on publish
+        const examWithRooms = await tx.exam.findUnique({
+          where: { id: plan.examId },
+          include: {
+            rooms: {
+              include: {
+                room: { select: { name: true } },
+                invigilator: { select: { id: true, name: true } }
+              }
+            }
+          }
+        });
+        if (examWithRooms) {
+          const seenInv = new Map<string, string>();
+          const assignedInvIds: string[] = [];
+          for (const er of examWithRooms.rooms) {
+            if (!er.invigilatorId) continue;
+            const prevRoom = seenInv.get(er.invigilatorId);
+            if (prevRoom) {
+              throw Object.assign(
+                new Error(
+                  `Publishing blocked: Invigilator conflict — ${er.invigilator?.name ?? er.invigilatorId} is assigned to both ${prevRoom} and ${er.room.name}`
+                ),
+                { statusCode: 409 }
+              );
+            }
+            seenInv.set(er.invigilatorId, er.room.name);
+            assignedInvIds.push(er.invigilatorId);
+          }
+
+          if (assignedInvIds.length > 0) {
+            const crossClashes = await tx.examRoom.findMany({
+              where: {
+                invigilatorId: { in: assignedInvIds },
+                examId: { not: examWithRooms.id },
+                exam: { date: examWithRooms.date, session: examWithRooms.session }
+              },
+              include: {
+                invigilator: { select: { name: true } },
+                room: { select: { name: true } },
+                exam: { select: { name: true } }
+              }
+            });
+            if (crossClashes.length > 0) {
+              const clashMsg = crossClashes
+                .map(
+                  (c) =>
+                    `${c.invigilator?.name ?? c.invigilatorId} is booked in "${c.exam.name}" (${c.room.name})`
+                )
+                .join('; ');
+              throw Object.assign(
+                new Error(`Publishing blocked: Invigilator conflict — ${clashMsg}`),
+                { statusCode: 409 }
+              );
+            }
+          }
+        }
+
         // Supersede any existing PUBLISHED version for this exam without deleting it
         const previousPublished = await tx.seatingPlan.findFirst({
           where: { examId: plan.examId, status: 'PUBLISHED', id: { not: planId } },
@@ -187,21 +245,33 @@ export async function publishRoutes(app: FastifyInstance): Promise<void> {
         };
       });
 
-      // Run post-publish hooks (e.g., Phase 8 email notifications) after transaction commits
-      for (const hook of postPublishHooks) {
-        try {
-          await hook({
-            examId: result.plan.examId,
-            planId: result.plan.id,
-            version: result.plan.version,
-            replacesVersion: result.replacesVersion
-          });
-        } catch (err) {
-          app.log.error(err, 'Post-publish hook failed');
+      // Run post-publish hooks (Email + WhatsApp notifications).
+      // In production/dev, run asynchronously so Publish responds immediately without hanging.
+      // In Vitest (NODE_ENV === 'test'), await synchronously so tests can assert logs deterministically.
+      const runHooks = async () => {
+        for (const hook of postPublishHooks) {
+          try {
+            await hook({
+              examId: result.plan.examId,
+              planId: result.plan.id,
+              version: result.plan.version,
+              replacesVersion: result.replacesVersion
+            });
+          } catch (err) {
+            app.log.error(err, 'Post-publish hook failed');
+          }
         }
+      };
+
+      if (process.env.NODE_ENV === 'test' || process.env.VITEST) {
+        await runHooks();
+      } else {
+        setImmediate(() => {
+          void runHooks();
+        });
       }
 
-      return reply.send(result);
+      return reply.send({ ...result, notificationsQueued: true });
     }
   );
 

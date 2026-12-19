@@ -55,6 +55,12 @@ enum NotificationStatus {
   SENT
   FAILED
   RETRIED
+  SKIPPED
+}
+
+enum NotificationChannel {
+  EMAIL
+  WHATSAPP
 }
 
 model AcademicYear {
@@ -211,22 +217,28 @@ model User {
 }
 
 model Faculty {
-  id        String      @id @default(cuid())
-  name      String
-  email     String      @unique
-  role      FacultyRole @default(FACULTY)
-  branchId  String?     @map("branch_id")
-  userId    String?     @unique @map("user_id")
-  isActive  Boolean     @default(true) @map("is_active")
-  createdAt DateTime    @default(now()) @map("created_at")
-  updatedAt DateTime    @updatedAt @map("updated_at")
+  id          String      @id @default(cuid())
+  employeeId  String?     @unique @map("employee_id")
+  name        String
+  department  String?
+  designation String?
+  email       String      @unique
+  phone       String?
+  role        FacultyRole @default(FACULTY)
+  branchId    String?     @map("branch_id")
+  userId      String?     @unique @map("user_id")
+  isActive    Boolean     @default(true) @map("is_active")
+  createdAt   DateTime    @default(now()) @map("created_at")
+  updatedAt   DateTime    @updatedAt @map("updated_at")
 
   branch           Branch?                  @relation(fields: [branchId], references: [id], onDelete: SetNull)
   user             User?                    @relation(fields: [userId], references: [id], onDelete: SetNull)
   examRooms        ExamRoom[]
   reportPermission FacultyReportPermission?
+  notifications    NotificationLog[]
 
   @@index([branchId])
+  @@index([department])
   @@index([role])
   @@index([userId])
   @@map("faculty")
@@ -410,25 +422,32 @@ model BenchBlock {
 }
 
 model NotificationLog {
-  id               String             @id @default(cuid())
-  examId           String?            @map("exam_id")
-  planId           String?            @map("plan_id")
-  recipientEmail   String             @map("recipient_email")
-  recipientRole    String             @map("recipient_role")
-  notificationType String             @map("notification_type")
+  id               String              @id @default(cuid())
+  examId           String?             @map("exam_id")
+  planId           String?             @map("plan_id")
+  facultyId        String?             @map("faculty_id")
+  channel          NotificationChannel @default(EMAIL)
+  recipientEmail   String              @map("recipient_email")
+  recipientPhone   String?             @map("recipient_phone")
+  recipientRole    String              @map("recipient_role")
+  notificationType String              @map("notification_type")
   subject          String
-  status           NotificationStatus @default(PENDING)
-  retryCount       Int                @default(0) @map("retry_count")
-  errorMessage     String?            @map("error_message")
-  sentAt           DateTime?          @map("sent_at")
-  createdAt        DateTime           @default(now()) @map("created_at")
-  updatedAt        DateTime           @updatedAt @map("updated_at")
+  messageBody      String?             @map("message_body")
+  status           NotificationStatus  @default(PENDING)
+  retryCount       Int                 @default(0) @map("retry_count")
+  errorMessage     String?             @map("error_message")
+  sentAt           DateTime?           @map("sent_at")
+  createdAt        DateTime            @default(now()) @map("created_at")
+  updatedAt        DateTime            @updatedAt @map("updated_at")
 
-  exam Exam?        @relation(fields: [examId], references: [id], onDelete: SetNull)
-  plan SeatingPlan? @relation(fields: [planId], references: [id], onDelete: SetNull)
+  exam    Exam?        @relation(fields: [examId], references: [id], onDelete: SetNull)
+  plan    SeatingPlan? @relation(fields: [planId], references: [id], onDelete: SetNull)
+  faculty Faculty?     @relation(fields: [facultyId], references: [id], onDelete: SetNull)
 
   @@index([examId])
   @@index([planId])
+  @@index([facultyId])
+  @@index([channel])
   @@index([status])
   @@index([recipientEmail])
   @@map("notification_log")

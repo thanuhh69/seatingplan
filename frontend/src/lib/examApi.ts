@@ -117,6 +117,7 @@ export interface ExamDetailResponse {
   };
   rooms: ExamRoomStatus[];
   selectedRooms: ExamRoomStatus[];
+  busyInvigilators: Record<string, { examId: string; examName: string; roomName: string }>;
   capacitySummary: {
     eligibleCount: number;
     selectedRoomCount: number;

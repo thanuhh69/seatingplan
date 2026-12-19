@@ -7,11 +7,18 @@ import {
   getPaginationSkipTake,
   paginationQuerySchema
 } from '../lib/pagination.js';
-import { retryNotificationById } from '../services/notifications.js';
+import {
+  dispatchPublishNotifications,
+  getPlanNotificationSummary,
+  retryNotificationById
+} from '../services/notifications.js';
+import { getEnv } from '../config/env.js';
 
 const notificationQuerySchema = paginationQuerySchema.extend({
-  status: z.enum(['PENDING', 'SENT', 'FAILED', 'RETRIED']).optional(),
-  examId: z.string().optional()
+  status: z.enum(['PENDING', 'SENT', 'FAILED', 'SKIPPED', 'RETRIED']).optional(),
+  channel: z.enum(['EMAIL', 'WHATSAPP']).optional(),
+  examId: z.string().optional(),
+  planId: z.string().optional()
 });
 
 export async function notificationRoutes(app: FastifyInstance): Promise<void> {
@@ -19,19 +26,23 @@ export async function notificationRoutes(app: FastifyInstance): Promise<void> {
     '/api/notifications',
     { preHandler: [authenticate, requireRoles('ADMIN', 'EXAM_CELL')] },
     async (request, reply) => {
-      const { page, pageSize, search, status, examId } =
+      const { page, pageSize, search, status, channel, examId, planId } =
         notificationQuerySchema.parse(request.query);
       const prisma = getPrisma();
 
       const where = {
         ...(status ? { status } : {}),
+        ...(channel ? { channel } : {}),
         ...(examId ? { examId } : {}),
+        ...(planId ? { planId } : {}),
         ...(search
           ? {
               OR: [
                 { recipientEmail: { contains: search, mode: 'insensitive' as const } },
+                { recipientPhone: { contains: search, mode: 'insensitive' as const } },
                 { subject: { contains: search, mode: 'insensitive' as const } },
-                { notificationType: { contains: search, mode: 'insensitive' as const } }
+                { notificationType: { contains: search, mode: 'insensitive' as const } },
+                { faculty: { name: { contains: search, mode: 'insensitive' as const } } }
               ]
             }
           : {})
@@ -45,6 +56,7 @@ export async function notificationRoutes(app: FastifyInstance): Promise<void> {
           skip,
           take,
           include: {
+            faculty: { select: { id: true, name: true, employeeId: true, email: true, phone: true } },
             exam: { select: { id: true, name: true, date: true, session: true } },
             plan: { select: { id: true, version: true } }
           }
@@ -53,9 +65,14 @@ export async function notificationRoutes(app: FastifyInstance): Promise<void> {
         prisma.notificationLog.count({ where: { status: 'FAILED' } })
       ]);
 
+      const env = getEnv();
       return reply.send({
         ...buildPaginatedResult(items, total, page, pageSize),
-        failedCount
+        failedCount,
+        deliveryMode: {
+          email: env.SMTP_HOST ? ('smtp' as const) : ('console' as const),
+          whatsapp: env.WHATSAPP_PROVIDER
+        }
       });
     }
   );
@@ -101,6 +118,48 @@ export async function notificationRoutes(app: FastifyInstance): Promise<void> {
         succeeded: results.filter((r) => r.status === 'RETRIED').length,
         stillFailed: results.filter((r) => r.status === 'FAILED').length
       });
+    }
+  );
+
+  app.get(
+    '/api/plans/:planId/notifications/summary',
+    { preHandler: [authenticate, requireRoles('ADMIN', 'EXAM_CELL')] },
+    async (request, reply) => {
+      const { planId } = z.object({ planId: z.string().min(1) }).parse(request.params);
+      const summary = await getPlanNotificationSummary(planId);
+      return reply.send(summary);
+    }
+  );
+
+  app.post(
+    '/api/plans/:planId/notifications/resend',
+    { preHandler: [authenticate, requireRoles('ADMIN', 'EXAM_CELL')] },
+    async (request, reply) => {
+      const { planId } = z.object({ planId: z.string().min(1) }).parse(request.params);
+      const prisma = getPrisma();
+      const plan = await prisma.seatingPlan.findUnique({
+        where: { id: planId },
+        select: { id: true, examId: true, version: true, status: true }
+      });
+      if (!plan) {
+        return reply.code(404).send({ error: 'NotFound', message: 'Seating plan not found' });
+      }
+      if (plan.status !== 'PUBLISHED') {
+        return reply.code(409).send({
+          error: 'PlanNotPublished',
+          message: 'Notifications can only be sent for a PUBLISHED seating plan'
+        });
+      }
+
+      await dispatchPublishNotifications({
+        examId: plan.examId,
+        planId: plan.id,
+        version: plan.version,
+        replacesVersion: null
+      });
+
+      const summary = await getPlanNotificationSummary(planId);
+      return reply.send(summary);
     }
   );
 }
