@@ -232,6 +232,8 @@ export async function classroomRoutes(app: FastifyInstance): Promise<void> {
       }
 
       await prisma.$transaction(async (tx) => {
+        await tx.allocation.deleteMany({ where: { roomId: id } });
+        await tx.examRoom.deleteMany({ where: { roomId: id } });
         await tx.classroom.delete({ where: { id } });
         await writeAuditLog(tx, {
           actorUserId: request.authUser!.sub,

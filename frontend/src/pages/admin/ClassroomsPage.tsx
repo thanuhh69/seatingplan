@@ -13,6 +13,7 @@ import {
 import { formatApiError } from '../../lib/api';
 import { PaginationBar } from '../../components/PaginationBar';
 import { usePersistentState } from '../../hooks/usePersistentState';
+import { ConfirmDialog } from '../../components/ConfirmDialog';
 
 interface ClassroomDraft {
   editingId: string | null;
@@ -63,6 +64,7 @@ export function ClassroomsPage() {
     INITIAL_DRAFT
   );
   const [formError, setFormError] = useState<string | null>(null);
+  const [pendingDeleteRoom, setPendingDeleteRoom] = useState<ClassroomItem | null>(null);
 
   const {
     editingId,
@@ -179,10 +181,15 @@ export function ClassroomsPage() {
   const deleteMut = useMutation({
     mutationFn: deleteClassroom,
     onSuccess: () => {
+      setPendingDeleteRoom(null);
+      setFormError(null);
       void queryClient.invalidateQueries({ queryKey: ['classrooms'] });
       void queryClient.invalidateQueries({ queryKey: ['overview-stats'] });
     },
-    onError: (err) => setFormError(formatApiError(err, 'Cannot delete classroom'))
+    onError: (err) => {
+      setPendingDeleteRoom(null);
+      setFormError(formatApiError(err, 'Cannot delete classroom'));
+    }
   });
 
   function handleSubmit(e: React.FormEvent) {
@@ -575,7 +582,7 @@ export function ClassroomsPage() {
                             </button>
                             <button
                               type="button"
-                              onClick={() => deleteMut.mutate(room.id)}
+                              onClick={() => setPendingDeleteRoom(room)}
                               className="p-1 text-slate-400 hover:text-red-600 rounded"
                               title="Delete classroom"
                             >
@@ -593,6 +600,24 @@ export function ClassroomsPage() {
           </>
         )}
       </div>
+
+      <ConfirmDialog
+        open={Boolean(pendingDeleteRoom)}
+        title={`Delete Classroom ${pendingDeleteRoom?.name ?? ''}?`}
+        description={
+          pendingDeleteRoom
+            ? `Are you sure you want to permanently delete ${pendingDeleteRoom.name} (${pendingDeleteRoom.building}, Floor ${pendingDeleteRoom.floor}, capacity ${pendingDeleteRoom.capacity})? Any exam room links or seat allocations in this room will also be removed.`
+            : ''
+        }
+        confirmLabel="Yes, Delete Classroom"
+        busy={deleteMut.isPending}
+        onCancel={() => setPendingDeleteRoom(null)}
+        onConfirm={() => {
+          if (pendingDeleteRoom) {
+            deleteMut.mutate(pendingDeleteRoom.id);
+          }
+        }}
+      />
     </div>
   );
 }

@@ -163,14 +163,36 @@ export async function branchRoutes(app: FastifyInstance): Promise<void> {
       }
 
       await prisma.$transaction(async (tx) => {
+        const studentIds = (
+          await tx.student.findMany({ where: { branchId: id }, select: { id: true } })
+        ).map((s) => s.id);
+        const sectionIds = (
+          await tx.section.findMany({ where: { branchId: id }, select: { id: true } })
+        ).map((s) => s.id);
+
+        if (studentIds.length > 0) {
+          await tx.allocation.deleteMany({ where: { studentId: { in: studentIds } } });
+        }
+        if (sectionIds.length > 0) {
+          await tx.examGroupSection.deleteMany({ where: { sectionId: { in: sectionIds } } });
+        }
+        await tx.examGroup.deleteMany({ where: { branchId: id } });
+        await tx.student.deleteMany({ where: { branchId: id } });
+        await tx.section.deleteMany({ where: { branchId: id } });
         await tx.branch.delete({ where: { id } });
+
         await writeAuditLog(tx, {
           actorUserId: request.authUser!.sub,
           actorRole: request.authUser!.role,
           action: 'BRANCH_DELETE',
           entityType: 'branch',
           entityId: id,
-          beforeSummary: { code: existing.code, name: existing.name },
+          beforeSummary: {
+            code: existing.code,
+            name: existing.name,
+            removedSections: sectionIds.length,
+            removedStudents: studentIds.length
+          },
           ipAddress: request.ip
         });
       });

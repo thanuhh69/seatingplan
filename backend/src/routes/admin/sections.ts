@@ -169,14 +169,28 @@ export async function sectionRoutes(app: FastifyInstance): Promise<void> {
       }
 
       await prisma.$transaction(async (tx) => {
+        const studentIds = (
+          await tx.student.findMany({ where: { sectionId: id }, select: { id: true } })
+        ).map((s) => s.id);
+
+        if (studentIds.length > 0) {
+          await tx.allocation.deleteMany({ where: { studentId: { in: studentIds } } });
+        }
+        await tx.examGroupSection.deleteMany({ where: { sectionId: id } });
+        await tx.student.deleteMany({ where: { sectionId: id } });
         await tx.section.delete({ where: { id } });
+
         await writeAuditLog(tx, {
           actorUserId: request.authUser!.sub,
           actorRole: request.authUser!.role,
           action: 'SECTION_DELETE',
           entityType: 'section',
           entityId: id,
-          beforeSummary: { name: existing.name, yearOfStudy: existing.yearOfStudy },
+          beforeSummary: {
+            name: existing.name,
+            yearOfStudy: existing.yearOfStudy,
+            removedStudents: studentIds.length
+          },
           ipAddress: request.ip
         });
       });

@@ -13,6 +13,7 @@ import {
 } from '../../lib/adminApi';
 import { formatApiError } from '../../lib/api';
 import { usePersistentState } from '../../hooks/usePersistentState';
+import { ConfirmDialog } from '../../components/ConfirmDialog';
 
 export function BranchesSectionsPage() {
   const { user } = useAuth();
@@ -31,6 +32,11 @@ export function BranchesSectionsPage() {
   const [sectionYear, setSectionYear] = usePersistentState('branches_new_sec_year', 2);
   const [sectionName, setSectionName] = usePersistentState('branches_new_sec_name', '');
   const [sectionError, setSectionError] = useState<string | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<
+    | { kind: 'branch'; id: string; label: string; confirmText: string; details: string }
+    | { kind: 'section'; id: string; label: string; confirmText: string; details: string }
+    | null
+  >(null);
 
   const yearsQuery = useQuery({
     queryKey: ['academic-years', 'all'],
@@ -82,10 +88,17 @@ export function BranchesSectionsPage() {
   const delBranchMut = useMutation({
     mutationFn: deleteBranch,
     onSuccess: () => {
+      setPendingDelete(null);
+      setBranchError(null);
       void queryClient.invalidateQueries({ queryKey: ['branches'] });
+      void queryClient.invalidateQueries({ queryKey: ['sections'] });
+      void queryClient.invalidateQueries({ queryKey: ['students'] });
       void queryClient.invalidateQueries({ queryKey: ['overview-stats'] });
     },
-    onError: (err) => setBranchError(formatApiError(err, 'Cannot delete branch'))
+    onError: (err) => {
+      setPendingDelete(null);
+      setBranchError(formatApiError(err, 'Cannot delete branch'));
+    }
   });
 
   const addSectionMut = useMutation({
@@ -103,11 +116,17 @@ export function BranchesSectionsPage() {
   const delSectionMut = useMutation({
     mutationFn: deleteSection,
     onSuccess: () => {
+      setPendingDelete(null);
+      setSectionError(null);
       void queryClient.invalidateQueries({ queryKey: ['sections'] });
       void queryClient.invalidateQueries({ queryKey: ['branches'] });
+      void queryClient.invalidateQueries({ queryKey: ['students'] });
       void queryClient.invalidateQueries({ queryKey: ['overview-stats'] });
     },
-    onError: (err) => setSectionError(formatApiError(err, 'Cannot delete section'))
+    onError: (err) => {
+      setPendingDelete(null);
+      setSectionError(formatApiError(err, 'Cannot delete section'));
+    }
   });
 
   function handleAddBranch(e: React.FormEvent) {
@@ -233,7 +252,13 @@ export function BranchesSectionsPage() {
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          delBranchMut.mutate(b.id);
+                          setPendingDelete({
+                            kind: 'branch',
+                            id: b.id,
+                            label: `${b.code} (${b.name})`,
+                            confirmText: b.code,
+                            details: `This will permanently delete branch ${b.code} along with its ${b._count?.sections ?? 0} section(s) and ${b._count?.students ?? 0} student(s).`
+                          });
                         }}
                         title="Delete branch"
                         className="p-1.5 text-slate-400 hover:text-red-600 rounded"
@@ -321,7 +346,15 @@ export function BranchesSectionsPage() {
                   {isAdmin && (
                     <button
                       type="button"
-                      onClick={() => delSectionMut.mutate(s.id)}
+                      onClick={() =>
+                        setPendingDelete({
+                          kind: 'section',
+                          id: s.id,
+                          label: `${activeBranch.code} Year ${s.yearOfStudy} — Section ${s.name}`,
+                          confirmText: s.name,
+                          details: `This will permanently delete section ${s.name} and its ${s._count?.students ?? 0} student(s).`
+                        })
+                      }
                       title="Delete section"
                       className="p-1.5 text-slate-400 hover:text-red-600 rounded"
                     >
@@ -334,6 +367,29 @@ export function BranchesSectionsPage() {
           </div>
         </section>
       </div>
+
+      <ConfirmDialog
+        open={Boolean(pendingDelete)}
+        title={
+          pendingDelete?.kind === 'branch'
+            ? `Delete Branch ${pendingDelete.label}?`
+            : `Delete Section ${pendingDelete?.label ?? ''}?`
+        }
+        description={pendingDelete?.details ?? ''}
+        requiredText={pendingDelete?.confirmText}
+        requiredLabel={pendingDelete?.kind === 'branch' ? 'branch code' : 'section name'}
+        confirmLabel={pendingDelete?.kind === 'branch' ? 'Yes, Delete Branch' : 'Yes, Delete Section'}
+        busy={delBranchMut.isPending || delSectionMut.isPending}
+        onCancel={() => setPendingDelete(null)}
+        onConfirm={() => {
+          if (!pendingDelete) return;
+          if (pendingDelete.kind === 'branch') {
+            delBranchMut.mutate(pendingDelete.id);
+          } else {
+            delSectionMut.mutate(pendingDelete.id);
+          }
+        }}
+      />
     </div>
   );
 }
