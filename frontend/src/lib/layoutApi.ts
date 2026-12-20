@@ -1,4 +1,5 @@
 import { apiFetch } from './api';
+import type { ConflictCheckerReport, PlanPatternConfig } from './examApi';
 
 export interface ValidationCheck {
   id: number;
@@ -23,6 +24,8 @@ export interface PlanOverviewResponse {
     publishedAt: string | null;
     publishedBy: { id: string; name: string; email: string } | null;
     validationJson: ValidationReport | null;
+    patternConfig?: PlanPatternConfig | null;
+    conflictReport?: ConflictCheckerReport | null;
     createdAt: string;
   };
   exam: {
@@ -95,6 +98,8 @@ export interface RoomLayoutResponse {
   planStatus: 'DRAFT' | 'APPROVED' | 'PUBLISHED' | 'SUPERSEDED';
   exam: { id: string; name: string; date: string; session: string; subjectMode: string };
   validation: ValidationReport | null;
+  patternConfig?: PlanPatternConfig | null;
+  conflictReport?: ConflictCheckerReport | null;
   room: {
     roomId: string;
     name: string;

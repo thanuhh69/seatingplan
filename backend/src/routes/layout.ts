@@ -146,6 +146,8 @@ export async function layoutRoutes(app: FastifyInstance): Promise<void> {
           publishedBy: plan.publishedBy,
           priorityJson: plan.priorityJson,
           validationJson: plan.validationJson,
+          patternConfig: plan.patternConfigJson,
+          conflictReport: plan.conflictReportJson,
           createdAt: plan.createdAt
         },
         exam: {
@@ -299,6 +301,8 @@ export async function layoutRoutes(app: FastifyInstance): Promise<void> {
         planStatus: plan.status,
         exam: plan.exam,
         validation: plan.validationJson,
+        patternConfig: plan.patternConfigJson,
+        conflictReport: plan.conflictReportJson,
         room: {
           ...room,
           effectivePerBench

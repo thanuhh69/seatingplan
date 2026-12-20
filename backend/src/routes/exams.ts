@@ -23,6 +23,7 @@ import {
   INVIGILATORS_BY_BENCH_DENSITY,
   MAX_INVIGILATORS_PER_ROOM
 } from '../config/invigilatorConfig.js';
+import { compareAllPatterns } from '../domain/seatingPatterns.js';
 import type { RoomSnapshotEntry } from './plans.js';
 
 const isoDate = z
@@ -1009,6 +1010,96 @@ export async function examRoutes(app: FastifyInstance): Promise<void> {
 
       const detail = await computeExamDetailPayload(exam.id);
       return reply.send(detail);
+    }
+  );
+
+  // Live pre-generation comparison across all anti-copy seating patterns for selected rooms
+  app.post(
+    '/api/exams/:id/pattern-preview',
+    { preHandler: [authenticate, requireRoles('ADMIN', 'EXAM_CELL', 'FACULTY')] },
+    async (request, reply) => {
+      const { id } = z.object({ id: z.string().min(1) }).parse(request.params);
+      const body = z
+        .object({
+          roomIds: z.array(z.string().min(1)).default([]),
+          priority: priorityConfigSchema.optional()
+        })
+        .parse(request.body ?? {});
+      const prisma = getPrisma();
+
+      const exam = await prisma.exam.findUnique({
+        where: { id },
+        include: {
+          groups: {
+            include: { sections: { select: { sectionId: true } } }
+          },
+          rooms: {
+            include: { room: true },
+            orderBy: { priorityOrder: 'asc' }
+          }
+        }
+      });
+      if (!exam) {
+        return reply.code(404).send({ error: 'NotFound', message: 'Exam not found' });
+      }
+
+      const allSectionIds = Array.from(
+        new Set(exam.groups.flatMap((g) => g.sections.map((s) => s.sectionId)))
+      );
+
+      const requestedIds = body.roomIds.length > 0 ? body.roomIds : exam.rooms.map((r) => r.roomId);
+      const uniqueRequestedIds = Array.from(new Set(requestedIds));
+
+      const [eligibleCount, classrooms] = await Promise.all([
+        allSectionIds.length > 0
+          ? prisma.student.count({
+              where: {
+                academicYearId: exam.academicYearId,
+                sectionId: { in: allSectionIds },
+                isActive: true,
+                detentions: { none: { active: true } }
+              }
+            })
+          : Promise.resolve(0),
+        uniqueRequestedIds.length > 0
+          ? prisma.classroom.findMany({ where: { id: { in: uniqueRequestedIds } } })
+          : Promise.resolve([])
+      ]);
+
+      const sortedClassrooms = body.priority
+        ? sortRoomsByPriority(classrooms, body.priority)
+        : uniqueRequestedIds
+            .map((rid) => classrooms.find((c) => c.id === rid))
+            .filter((c): c is NonNullable<typeof c> => Boolean(c));
+
+      const distinctYearsCount = new Set(exam.groups.map((g) => g.yearOfStudy)).size;
+      const distinctSubjectsCount = new Set(
+        exam.groups.map((g) => g.subjectCode.trim().toUpperCase())
+      ).size;
+
+      const comparison = compareAllPatterns(
+        sortedClassrooms.map((c) => ({
+          roomId: c.id,
+          name: c.name,
+          type: c.type,
+          benchesPerColumn: c.benchesPerColumn,
+          studentsPerBench: c.studentsPerBench
+        })),
+        eligibleCount,
+        {
+          subjectMode: exam.subjectMode,
+          distinctYearsCount,
+          distinctSubjectsCount
+        }
+      );
+
+      return reply.send({
+        examId: exam.id,
+        totalStudents: eligibleCount,
+        distinctYearsCount,
+        distinctSubjectsCount,
+        ...comparison
+      });
     }
   );
 

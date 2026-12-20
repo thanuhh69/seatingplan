@@ -207,9 +207,91 @@ export const updateExamRooms = (
 export const deleteExam = (examId: string) =>
   apiFetch<void>(`/exams/${examId}`, { method: 'DELETE' });
 
+export type SeatingPatternId =
+  | 'CHECKERBOARD'
+  | 'ALTERNATE_BENCH'
+  | 'DIAGONAL'
+  | 'REVERSE_DIAGONAL'
+  | 'RANDOMIZED_CONSTRAINED'
+  | 'MIXED_YEAR_DIAGONAL';
+
+export interface PatternCapacityRow {
+  patternId: SeatingPatternId;
+  name: string;
+  description: string;
+  copyResistance: 1 | 2 | 3 | 4 | 5;
+  available: boolean;
+  unavailableReason: string | null;
+  totalStudents: number;
+  totalPhysicalSeats: number;
+  totalUsableSeats: number;
+  seatsUsed: number;
+  benchesUsed: number;
+  maxStudentsPerBench: number;
+  roomsNeeded: number;
+  selectedRoomsCount: number;
+  extraRoomsNeeded: number;
+  spareSeats: number;
+  shortageSeats: number;
+  estimatedInvigilators: number;
+  fitStatus: 'FITS' | 'TIGHT' | 'SHORT';
+  fitMessage: string;
+  warnings: string[];
+}
+
+export interface PatternPreviewResponse {
+  examId: string;
+  totalStudents: number;
+  distinctYearsCount: number;
+  distinctSubjectsCount: number;
+  recommendedPatternId: SeatingPatternId | null;
+  anyFits: boolean;
+  patterns: PatternCapacityRow[];
+}
+
+export interface PlanPatternConfig {
+  patternId: SeatingPatternId;
+  patternName: string;
+  effectivePatternId: SeatingPatternId;
+  effectivePatternName: string;
+  seed: string | null;
+  alternateColumnBlocks: boolean;
+  regNoGapEnabled: boolean;
+  regNoGapThreshold: number;
+  regNoMinSeatDistance: number;
+  generatedAt: string;
+}
+
+export interface ConflictCheckerReport {
+  adjacentSameSubjectPairs: number;
+  regNoGapViolations: number;
+  unseatedCount: number;
+  fellBackToDiagonal: boolean;
+  fallbackReason: string | null;
+  warnings: string[];
+  samples: string[];
+}
+
+export const fetchPatternPreview = (
+  examId: string,
+  body: { roomIds: string[]; priority?: PriorityConfig }
+) =>
+  apiFetch<PatternPreviewResponse>(`/exams/${examId}/pattern-preview`, {
+    method: 'POST',
+    body: JSON.stringify(body)
+  });
+
 export const generateSeatingPlan = (
   examId: string,
-  body: { priority?: PriorityConfig } = {}
+  body: {
+    priority?: PriorityConfig;
+    patternId?: SeatingPatternId;
+    seed?: string;
+    alternateColumnBlocks?: boolean;
+    regNoGapEnabled?: boolean;
+    regNoGapThreshold?: number;
+    regNoMinSeatDistance?: number;
+  } = {}
 ) =>
   apiFetch<{
     plan: { id: string; version: number; status: string };
@@ -219,6 +301,8 @@ export const generateSeatingPlan = (
       valid: boolean;
       checks: Array<{ id: number; name: string; passed: boolean; message: string }>;
     };
+    patternConfig: PlanPatternConfig | null;
+    conflictReport: ConflictCheckerReport;
   }>(`/exams/${examId}/plans/generate`, {
     method: 'POST',
     body: JSON.stringify(body)

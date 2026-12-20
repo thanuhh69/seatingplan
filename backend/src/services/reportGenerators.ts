@@ -36,7 +36,9 @@ function drawReportHeader(doc: PDFKit.PDFDocument, bundle: PlanReportBundle, tit
     .fontSize(9)
     .fillColor('#334155')
     .text(
-      `Exam: ${bundle.exam.name} (${bundle.exam.type})  |  Date: ${bundle.exam.date}  |  Session: ${bundle.exam.session} (${bundle.exam.startTime}–${bundle.exam.endTime})  |  Plan v${bundle.version} (${bundle.status})`,
+      `Exam: ${bundle.exam.name} (${bundle.exam.type})  |  Date: ${bundle.exam.date}  |  Session: ${bundle.exam.session} (${bundle.exam.startTime}–${bundle.exam.endTime})  |  Plan v${bundle.version} (${bundle.status})${
+        bundle.patternName ? `  |  Pattern: ${bundle.patternName}` : ''
+      }`,
       { align: 'center' }
     );
   if (bundle.branchFilterCode) {

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -31,10 +31,12 @@ import {
   searchRollInPlan,
   type BenchCell
 } from '../../lib/layoutApi';
+import { generateSeatingPlan } from '../../lib/examApi';
 import { ApiError, downloadApiFile } from '../../lib/api';
 
 export function PlanLayoutPage() {
   const { planId } = useParams<{ planId: string }>();
+  const navigate = useNavigate();
   const { user } = useAuth();
   const canEditRole = user?.role === 'ADMIN' || user?.role === 'EXAM_CELL';
   const queryClient = useQueryClient();
@@ -107,6 +109,27 @@ export function PlanLayoutPage() {
       void queryClient.invalidateQueries({ queryKey: ['notifications'] });
     },
     onError: (err) => setActionError(err instanceof ApiError ? err.message : 'Dispatch failed')
+  });
+
+  const regenSeedMut = useMutation({
+    mutationFn: () => {
+      const ov = overviewQuery.data;
+      if (!ov) throw new Error('Plan not loaded');
+      const cfg = ov.plan.patternConfig;
+      return generateSeatingPlan(ov.exam.id, {
+        patternId: cfg?.patternId ?? 'RANDOMIZED_CONSTRAINED',
+        seed: `seed-${Math.floor(100000 + Math.random() * 900000)}`,
+        alternateColumnBlocks: cfg?.alternateColumnBlocks ?? false,
+        regNoGapEnabled: cfg?.regNoGapEnabled ?? false,
+        regNoGapThreshold: cfg?.regNoGapThreshold ?? 10,
+        regNoMinSeatDistance: cfg?.regNoMinSeatDistance ?? 3
+      });
+    },
+    onSuccess: (res) => {
+      setStatusNotice(`Regenerated Version ${res.plan.version} with new seed.`);
+      navigate(`/plans/${res.plan.id}/layout`);
+    },
+    onError: (err) => setActionError(err instanceof ApiError ? err.message : 'Regeneration failed')
   });
 
   const invalidateAll = () => {
@@ -238,6 +261,12 @@ export function PlanLayoutPage() {
             <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-indigo-50 text-indigo-700">
               Version {plan.version} · {plan.status}
             </span>
+            {plan.patternConfig && (
+              <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200">
+                Pattern: {plan.patternConfig.effectivePatternName || plan.patternConfig.patternName}
+                {plan.patternConfig.seed ? ` · Seed: ${plan.patternConfig.seed}` : ''}
+              </span>
+            )}
           </div>
           <p className="text-sm text-slate-600 mt-1">
             {exam.date.slice(0, 10)} · {exam.session} ({exam.startTime}–{exam.endTime}) ·{' '}
@@ -278,6 +307,95 @@ export function PlanLayoutPage() {
       {statusNotice && (
         <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-800">
           {statusNotice}
+        </div>
+      )}
+
+      {/* Anti-Copy Conflict Checker Summary */}
+      {plan.conflictReport && (
+        <div
+          className={`rounded-xl border p-4 space-y-2 ${
+            plan.conflictReport.adjacentSameSubjectPairs === 0 &&
+            plan.conflictReport.regNoGapViolations === 0 &&
+            plan.conflictReport.unseatedCount === 0 &&
+            !plan.conflictReport.fellBackToDiagonal
+              ? 'border-emerald-200 bg-emerald-50/50'
+              : 'border-amber-300 bg-amber-50/70'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3 text-xs">
+              <span className="font-bold text-slate-900 uppercase tracking-wide">
+                Anti-Copy Conflict Check
+              </span>
+              <span
+                className={`px-2 py-0.5 rounded-full font-semibold ${
+                  plan.conflictReport.adjacentSameSubjectPairs === 0
+                    ? 'bg-emerald-100 text-emerald-800'
+                    : 'bg-red-100 text-red-700'
+                }`}
+              >
+                Same-subject adjacent pairs: {plan.conflictReport.adjacentSameSubjectPairs}
+              </span>
+              <span
+                className={`px-2 py-0.5 rounded-full font-semibold ${
+                  plan.conflictReport.regNoGapViolations === 0
+                    ? 'bg-emerald-100 text-emerald-800'
+                    : 'bg-red-100 text-red-700'
+                }`}
+              >
+                Reg-no gap violations: {plan.conflictReport.regNoGapViolations}
+              </span>
+              <span
+                className={`px-2 py-0.5 rounded-full font-semibold ${
+                  plan.conflictReport.unseatedCount === 0
+                    ? 'bg-emerald-100 text-emerald-800'
+                    : 'bg-red-100 text-red-700'
+                }`}
+              >
+                Unseated students: {plan.conflictReport.unseatedCount}
+              </span>
+            </div>
+
+            {canEditRole && plan.status === 'DRAFT' && (
+              <div className="flex flex-wrap items-center gap-2">
+                <Link
+                  to={`/exams/${exam.id}`}
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Try another pattern
+                </Link>
+                {plan.patternConfig?.patternId === 'RANDOMIZED_CONSTRAINED' && (
+                  <button
+                    type="button"
+                    disabled={regenSeedMut.isPending}
+                    onClick={() => regenSeedMut.mutate()}
+                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    {regenSeedMut.isPending ? 'Regenerating...' : 'Regenerate with new seed'}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {plan.conflictReport.fellBackToDiagonal && plan.conflictReport.fallbackReason && (
+            <p className="text-xs font-medium text-amber-900">
+              ⚠ {plan.conflictReport.fallbackReason}
+            </p>
+          )}
+          {plan.conflictReport.warnings.map((w, idx) => (
+            <p key={idx} className="text-xs text-amber-900">
+              ⚠ {w}
+            </p>
+          ))}
+          {plan.conflictReport.samples.length > 0 && (
+            <div className="text-[11px] text-red-800 bg-white/80 rounded border border-red-200 px-2.5 py-1.5 space-y-0.5">
+              {plan.conflictReport.samples.map((s, idx) => (
+                <p key={idx}>• {s}</p>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -619,6 +737,11 @@ export function PlanLayoutPage() {
                 <div>
                   <h2 className="font-bold text-slate-900 text-lg">
                     Room {layout.room.name} — {layout.room.building}, Floor {layout.room.floor}
+                    {plan.patternConfig && (
+                      <span className="ml-2 text-xs font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 align-middle">
+                        Pattern: {plan.patternConfig.effectivePatternName || plan.patternConfig.patternName}
+                      </span>
+                    )}
                   </h2>
                   <p className="text-xs text-slate-500">
                     {layout.room.type === 'DRAWING_HALL'

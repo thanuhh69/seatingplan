@@ -51,6 +51,7 @@ export interface PlanReportBundle {
   allocations: ReportStudentAllocation[];
   masterRows: MasterReportRow[];
   branchFilterCode: string | null;
+  patternName: string | null;
 }
 
 /**
@@ -190,6 +191,12 @@ export async function loadPlanReportBundle(
   const branchFilterCode =
     options.branchId && allocations.length > 0 ? allocations[0].branchCode : null;
 
+  const patternCfg = plan.patternConfigJson as {
+    patternName?: string;
+    effectivePatternName?: string;
+  } | null;
+  const patternName = patternCfg?.effectivePatternName || patternCfg?.patternName || null;
+
   return {
     planId: plan.id,
     version: plan.version,
@@ -208,6 +215,7 @@ export async function loadPlanReportBundle(
     rooms,
     allocations,
     masterRows,
-    branchFilterCode
+    branchFilterCode,
+    patternName
   };
 }

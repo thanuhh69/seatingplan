@@ -15,6 +15,13 @@ import {
   type EngineRoom
 } from '../domain/seatingEngine.js';
 import {
+  checkSeatingConflicts,
+  generateWithSeatingPattern,
+  getPatternDefinition,
+  type ConflictCheckerReport,
+  type SeatingPatternId
+} from '../domain/seatingPatterns.js';
+import {
   validateSeatingPlan,
   type RoomConflictInfo,
   type SeatingValidationReport,
@@ -60,6 +67,21 @@ export interface RoomSnapshotEntry {
 
 const generatePlanBodySchema = z.object({
   priority: priorityConfigSchema.optional(),
+  patternId: z
+    .enum([
+      'CHECKERBOARD',
+      'ALTERNATE_BENCH',
+      'DIAGONAL',
+      'REVERSE_DIAGONAL',
+      'RANDOMIZED_CONSTRAINED',
+      'MIXED_YEAR_DIAGONAL'
+    ])
+    .optional(),
+  seed: z.string().trim().max(80).optional(),
+  alternateColumnBlocks: z.boolean().optional().default(false),
+  regNoGapEnabled: z.boolean().optional().default(false),
+  regNoGapThreshold: z.coerce.number().int().min(1).max(200).optional().default(10),
+  regNoMinSeatDistance: z.coerce.number().int().min(1).max(20).optional().default(3),
   blockedBenches: z
     .array(
       z.object({
@@ -324,9 +346,10 @@ export async function planGenerationRoutes(app: FastifyInstance): Promise<void> 
         });
       }
 
-      const engineGroups: EngineGroup[] = exam.groups.map((g) => ({
+      const engineGroups = exam.groups.map((g) => ({
         groupId: g.id,
         subjectCode: g.subjectCode,
+        yearOfStudy: g.yearOfStudy,
         students: eligibleByGroup.get(g.id) ?? []
       }));
 
@@ -346,14 +369,64 @@ export async function planGenerationRoutes(app: FastifyInstance): Promise<void> 
         (latestPlan?.priorityJson as PriorityConfig | undefined) ??
         DEFAULT_PRIORITY_CONFIG;
 
-      // 2. Pure in-memory generation + mandatory 6-rule validation
-      const engineResult = generateSeatingInMemory({
-        subjectMode: exam.subjectMode,
-        groups: engineGroups,
-        rooms: engineRooms,
-        priority,
-        blockedBenches: body.blockedBenches
-      });
+      // 2. Pure in-memory generation (selected anti-copy pattern OR default engine) + mandatory 6-rule validation
+      let engineResult: {
+        allocations: ReturnType<typeof generateSeatingInMemory>['allocations'];
+        unseatedStudents: ReturnType<typeof generateSeatingInMemory>['unseatedStudents'];
+      };
+      let conflictReport: ConflictCheckerReport;
+      let patternConfigPayload: Record<string, unknown> | null = null;
+
+      if (body.patternId) {
+        const patternOut = generateWithSeatingPattern({
+          subjectMode: exam.subjectMode,
+          groups: engineGroups,
+          rooms: engineRooms,
+          priority,
+          blockedBenches: body.blockedBenches,
+          options: {
+            patternId: body.patternId as SeatingPatternId,
+            seed: body.seed,
+            alternateColumnBlocks: body.alternateColumnBlocks,
+            regNoGapEnabled: body.regNoGapEnabled,
+            regNoGapThreshold: body.regNoGapThreshold,
+            regNoMinSeatDistance: body.regNoMinSeatDistance
+          }
+        });
+        engineResult = {
+          allocations: patternOut.allocations,
+          unseatedStudents: patternOut.unseatedStudents
+        };
+        conflictReport = patternOut.conflictReport;
+        const requestedDef = getPatternDefinition(patternOut.patternId);
+        const effectiveDef = getPatternDefinition(patternOut.effectivePatternId);
+        patternConfigPayload = {
+          patternId: patternOut.patternId,
+          patternName: requestedDef.name,
+          effectivePatternId: patternOut.effectivePatternId,
+          effectivePatternName: effectiveDef.name,
+          seed: patternOut.seedUsed || null,
+          alternateColumnBlocks: body.alternateColumnBlocks,
+          regNoGapEnabled: body.regNoGapEnabled,
+          regNoGapThreshold: body.regNoGapThreshold,
+          regNoMinSeatDistance: body.regNoMinSeatDistance,
+          generatedAt: new Date().toISOString()
+        };
+      } else {
+        engineResult = generateSeatingInMemory({
+          subjectMode: exam.subjectMode,
+          groups: engineGroups as EngineGroup[],
+          rooms: engineRooms,
+          priority,
+          blockedBenches: body.blockedBenches
+        });
+        conflictReport = checkSeatingConflicts(engineResult.allocations, engineRooms, {
+          unseatedCount: engineResult.unseatedStudents.length,
+          regNoGapEnabled: body.regNoGapEnabled,
+          regNoGapThreshold: body.regNoGapThreshold,
+          regNoMinSeatDistance: body.regNoMinSeatDistance
+        });
+      }
 
       const validation = validateSeatingPlan({
         subjectMode: exam.subjectMode,
@@ -453,6 +526,10 @@ export async function planGenerationRoutes(app: FastifyInstance): Promise<void> 
             priorityJson: priority as unknown as Prisma.InputJsonValue,
             roomSnapshotJson: roomSnapshot as unknown as Prisma.InputJsonValue,
             validationJson: validation as unknown as Prisma.InputJsonValue,
+            patternConfigJson: patternConfigPayload
+              ? (patternConfigPayload as unknown as Prisma.InputJsonValue)
+              : Prisma.JsonNull,
+            conflictReportJson: conflictReport as unknown as Prisma.InputJsonValue,
             createdById: request.authUser!.sub
           }
         });
@@ -507,7 +584,9 @@ export async function planGenerationRoutes(app: FastifyInstance): Promise<void> 
         plan: createdPlan,
         allocatedCount: engineResult.allocations.length,
         unseatedCount: engineResult.unseatedStudents.length,
-        validation
+        validation,
+        patternConfig: patternConfigPayload,
+        conflictReport
       });
     }
   );

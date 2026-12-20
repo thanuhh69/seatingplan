@@ -17,13 +17,16 @@ import { useAuth } from '../../context/AuthContext';
 import { fetchFaculty } from '../../lib/adminApi';
 import {
   fetchExamDetail,
+  fetchPatternPreview,
   generateSeatingPlan,
   updateExamRooms,
   type BenchDirection,
   type ColumnOrder,
   type FloorOrder,
-  type PriorityConfig
+  type PriorityConfig,
+  type SeatingPatternId
 } from '../../lib/examApi';
+import { SeatingPatternSelector } from '../../components/SeatingPatternSelector';
 import {
   formatInvigilatorSlotLabel,
   getInvigilatorSlotRole,
@@ -66,6 +69,16 @@ export function ExamDetailPage() {
   const [showRegNos, setShowRegNos] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+
+  // Seating Pattern selection state
+  const [selectedPatternId, setSelectedPatternId] = useState<SeatingPatternId | null>(null);
+  const [patternSeed, setPatternSeed] = useState<string>(
+    () => `seed-${Math.floor(100000 + Math.random() * 900000)}`
+  );
+  const [alternateColumnBlocks, setAlternateColumnBlocks] = useState(false);
+  const [regNoGapEnabled, setRegNoGapEnabled] = useState(false);
+  const [regNoGapThreshold, setRegNoGapThreshold] = useState(10);
+  const [regNoMinSeatDistance, setRegNoMinSeatDistance] = useState(3);
 
   useEffect(() => {
     if (!detailQuery.data) return;
@@ -120,6 +133,33 @@ export function ExamDetailPage() {
     });
   }, [selectedRoomIds, roomsById, floorOrder]);
 
+  const sortedRoomIdsKey = sortedPreviewRooms.map((r) => r.id).join(',');
+
+  const patternPreviewQuery = useQuery({
+    queryKey: ['pattern-preview', id, sortedRoomIdsKey, floorOrder, benchDirection, columnOrder],
+    queryFn: () =>
+      fetchPatternPreview(id!, {
+        roomIds: sortedPreviewRooms.map((r) => r.id),
+        priority: {
+          floorOrder,
+          benchDirection,
+          columnOrder,
+          customRoomOrder: sortedPreviewRooms.map((r) => r.id)
+        }
+      }),
+    enabled: Boolean(id && sortedPreviewRooms.length > 0)
+  });
+
+  // Auto-select recommended pattern when none selected or current selection no longer fits
+  useEffect(() => {
+    const data = patternPreviewQuery.data;
+    if (!data) return;
+    const current = data.patterns.find((p) => p.patternId === selectedPatternId);
+    if (!current || !current.available || current.fitStatus === 'SHORT') {
+      setSelectedPatternId(data.recommendedPatternId);
+    }
+  }, [patternPreviewQuery.data, selectedPatternId]);
+
   function buildRoomsPayload() {
     return sortedPreviewRooms.map((r) => {
       const slots = (invigilatorsMap[r.id] ?? []).filter((fid) => fid.trim().length > 0);
@@ -169,14 +209,28 @@ export function ExamDetailPage() {
         rooms: buildRoomsPayload(),
         priority
       });
-      return generateSeatingPlan(id!, { priority });
+      return generateSeatingPlan(id!, {
+        priority,
+        patternId: selectedPatternId ?? undefined,
+        seed: selectedPatternId === 'RANDOMIZED_CONSTRAINED' ? patternSeed : undefined,
+        alternateColumnBlocks,
+        regNoGapEnabled,
+        regNoGapThreshold,
+        regNoMinSeatDistance
+      });
     },
     onSuccess: (res) => {
       setSaveError(null);
+      const patLabel = res.patternConfig?.effectivePatternName
+        ? ` using ${res.patternConfig.effectivePatternName}`
+        : '';
+      const fallbackNote = res.conflictReport?.fellBackToDiagonal
+        ? ` (fell back to Diagonal: ${res.conflictReport.fallbackReason})`
+        : '';
       setSaveMessage(
-        `Generated Version ${res.plan.version}: ${res.allocatedCount} student(s) seated${
+        `Generated Version ${res.plan.version}${patLabel}: ${res.allocatedCount} student(s) seated${
           res.validation.valid ? ' (all 6 validations passed).' : ' (validation warnings found).'
-        }`
+        }${fallbackNote}`
       );
       void queryClient.invalidateQueries({ queryKey: ['exam-detail', id] });
     },
@@ -274,11 +328,17 @@ export function ExamDetailPage() {
     ...(liveInvigilatorConflictByRoom.get(r.id) ?? []).map((c) => `${r.name}: ${c}`)
   ]);
   const hasInvigilatorConflicts = liveInvigilatorConflictByRoom.size > 0;
+  const selectedPatternRow =
+    patternPreviewQuery.data?.patterns.find((p) => p.patternId === selectedPatternId) ?? null;
+  const selectedPatternFits = Boolean(
+    selectedPatternRow && selectedPatternRow.available && selectedPatternRow.fitStatus !== 'SHORT'
+  );
   const canGenerateLive =
     eligibility.eligibleCount > 0 &&
     sortedPreviewRooms.length > 0 &&
     liveShortage === 0 &&
-    liveConflicts.length === 0;
+    liveConflicts.length === 0 &&
+    selectedPatternFits;
 
   function toggleRoom(roomId: string) {
     setSaveMessage(null);
@@ -985,6 +1045,30 @@ export function ExamDetailPage() {
         </div>
 
         {canManage && (
+          <SeatingPatternSelector
+            preview={patternPreviewQuery.data}
+            loading={patternPreviewQuery.isFetching}
+            selectedPatternId={selectedPatternId}
+            onSelectPattern={setSelectedPatternId}
+            seed={patternSeed}
+            onSeedChange={setPatternSeed}
+            onRegenerateSeed={() =>
+              setPatternSeed(`seed-${Math.floor(100000 + Math.random() * 900000)}`)
+            }
+            alternateColumnBlocks={alternateColumnBlocks}
+            onAlternateColumnBlocksChange={setAlternateColumnBlocks}
+            regNoGapEnabled={regNoGapEnabled}
+            onRegNoGapEnabledChange={setRegNoGapEnabled}
+            regNoGapThreshold={regNoGapThreshold}
+            onRegNoGapThresholdChange={setRegNoGapThreshold}
+            regNoMinSeatDistance={regNoMinSeatDistance}
+            onRegNoMinSeatDistanceChange={setRegNoMinSeatDistance}
+            subjectLabels={Array.from(new Set(groups.map((g) => g.subjectCode)))}
+            disabled={!canManage}
+          />
+        )}
+
+        {canManage && (
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-200">
             <button
               type="button"
@@ -1007,12 +1091,16 @@ export function ExamDetailPage() {
               onClick={() => generateMut.mutate()}
               title={
                 canGenerateLive
-                  ? 'Generate a new versioned seating plan'
-                  : 'Resolve capacity shortage or room conflicts first'
+                  ? `Generate seating plan with ${selectedPatternRow?.name ?? 'selected pattern'}`
+                  : 'Select a seating pattern that fits and resolve any conflicts first'
               }
               className="rounded-lg bg-emerald-600 px-5 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed"
             >
-              {generateMut.isPending ? 'Generating...' : 'Generate Seating Plan'}
+              {generateMut.isPending
+                ? 'Generating...'
+                : selectedPatternRow
+                ? `Generate with ${selectedPatternRow.name}`
+                : 'Generate Seating Plan'}
             </button>
           </div>
         )}
