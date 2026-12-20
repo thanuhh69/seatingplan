@@ -8,8 +8,10 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Plus,
   Save,
-  Sparkles
+  Sparkles,
+  X
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { fetchFaculty } from '../../lib/adminApi';
@@ -22,7 +24,20 @@ import {
   type FloorOrder,
   type PriorityConfig
 } from '../../lib/examApi';
+import {
+  formatInvigilatorSlotLabel,
+  getInvigilatorSlotRole,
+  MAX_INVIGILATORS_PER_ROOM
+} from '../../lib/invigilatorRules';
 import { ApiError } from '../../lib/api';
+
+function padSlotsToMin(current: string[], minSlots: number): string[] {
+  const next = [...current];
+  while (next.length < minSlots) {
+    next.push('');
+  }
+  return next;
+}
 
 export function ExamDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -38,12 +53,13 @@ export function ExamDetailPage() {
 
   const facultyQuery = useQuery({
     queryKey: ['faculty', 'invigilators'],
-    queryFn: () => fetchFaculty({ page: 1, pageSize: 100 }),
+    queryFn: () => fetchFaculty({ page: 1, pageSize: 200 }),
     enabled: canManage
   });
 
   const [selectedRoomIds, setSelectedRoomIds] = useState<string[]>([]);
-  const [invigilatorMap, setInvigilatorMap] = useState<Record<string, string>>({});
+  // Per roomId -> ordered array of facultyIds (empty string '' means unassigned slot)
+  const [invigilatorsMap, setInvigilatorsMap] = useState<Record<string, string[]>>({});
   const [floorOrder, setFloorOrder] = useState<FloorOrder>('GROUND_UP');
   const [benchDirection, setBenchDirection] = useState<BenchDirection>('FRONT_TO_BACK');
   const [columnOrder, setColumnOrder] = useState<ColumnOrder>('LEFT_TO_RIGHT');
@@ -55,11 +71,22 @@ export function ExamDetailPage() {
     if (!detailQuery.data) return;
     const orderedIds = detailQuery.data.selectedRooms.map((r) => r.id);
     setSelectedRoomIds(orderedIds);
-    const inv: Record<string, string> = {};
+
+    const invMap: Record<string, string[]> = {};
     for (const r of detailQuery.data.selectedRooms) {
-      if (r.invigilatorId) inv[r.id] = r.invigilatorId;
+      const assigned =
+        r.invigilators && r.invigilators.length > 0
+          ? r.invigilators
+              .slice()
+              .sort((a, b) => a.slotNo - b.slotNo)
+              .map((i) => i.facultyId)
+          : r.invigilatorId
+          ? [r.invigilatorId]
+          : [];
+      invMap[r.id] = padSlotsToMin(assigned, r.requiredInvigilators);
     }
-    setInvigilatorMap(inv);
+    setInvigilatorsMap(invMap);
+
     const latestPriority = detailQuery.data.plans[0]?.priorityJson;
     if (latestPriority) {
       setFloorOrder(latestPriority.floorOrder ?? 'GROUND_UP');
@@ -67,54 +94,6 @@ export function ExamDetailPage() {
       setColumnOrder(latestPriority.columnOrder ?? 'LEFT_TO_RIGHT');
     }
   }, [detailQuery.data]);
-
-  const saveRoomsMut = useMutation({
-    mutationFn: (payload: {
-      rooms: Array<{ roomId: string; invigilatorId?: string | null }>;
-      priority: PriorityConfig;
-    }) => updateExamRooms(id!, payload),
-    onSuccess: () => {
-      setSaveError(null);
-      setSaveMessage('Rooms, invigilators, and priority order saved.');
-      void queryClient.invalidateQueries({ queryKey: ['exam-detail', id] });
-    },
-    onError: (err) => {
-      setSaveMessage(null);
-      setSaveError(err instanceof ApiError ? err.message : 'Failed to save rooms');
-    }
-  });
-
-  const generateMut = useMutation({
-    mutationFn: async () => {
-      const priority: PriorityConfig = {
-        floorOrder,
-        benchDirection,
-        columnOrder,
-        customRoomOrder: sortedPreviewRooms.map((r) => r.id)
-      };
-      await updateExamRooms(id!, {
-        rooms: sortedPreviewRooms.map((r) => ({
-          roomId: r.id,
-          invigilatorId: invigilatorMap[r.id] || null
-        })),
-        priority
-      });
-      return generateSeatingPlan(id!, { priority });
-    },
-    onSuccess: (res) => {
-      setSaveError(null);
-      setSaveMessage(
-        `Generated Version ${res.plan.version}: ${res.allocatedCount} student(s) seated${
-          res.validation.valid ? ' (all 6 validations passed).' : ' (validation warnings found).'
-        }`
-      );
-      void queryClient.invalidateQueries({ queryKey: ['exam-detail', id] });
-    },
-    onError: (err) => {
-      setSaveMessage(null);
-      setSaveError(err instanceof ApiError ? err.message : 'Failed to generate seating plan');
-    }
-  });
 
   const roomsById = useMemo(() => {
     const map = new Map<string, NonNullable<typeof detailQuery.data>['rooms'][number]>();
@@ -141,6 +120,72 @@ export function ExamDetailPage() {
     });
   }, [selectedRoomIds, roomsById, floorOrder]);
 
+  function buildRoomsPayload() {
+    return sortedPreviewRooms.map((r) => {
+      const slots = (invigilatorsMap[r.id] ?? []).filter((fid) => fid.trim().length > 0);
+      return {
+        roomId: r.id,
+        invigilatorId: slots[0] ?? null,
+        invigilators: slots.map((facultyId, idx) => ({
+          facultyId,
+          slotNo: idx + 1,
+          role: getInvigilatorSlotRole(idx + 1)
+        }))
+      };
+    });
+  }
+
+  const saveRoomsMut = useMutation({
+    mutationFn: () =>
+      updateExamRooms(id!, {
+        rooms: buildRoomsPayload(),
+        priority: {
+          floorOrder,
+          benchDirection,
+          columnOrder,
+          customRoomOrder: sortedPreviewRooms.map((r) => r.id)
+        }
+      }),
+    onSuccess: () => {
+      setSaveError(null);
+      setSaveMessage('Rooms, invigilators, and priority order saved.');
+      void queryClient.invalidateQueries({ queryKey: ['exam-detail', id] });
+    },
+    onError: (err) => {
+      setSaveMessage(null);
+      setSaveError(err instanceof ApiError ? err.message : 'Failed to save rooms');
+    }
+  });
+
+  const generateMut = useMutation({
+    mutationFn: async () => {
+      const priority: PriorityConfig = {
+        floorOrder,
+        benchDirection,
+        columnOrder,
+        customRoomOrder: sortedPreviewRooms.map((r) => r.id)
+      };
+      await updateExamRooms(id!, {
+        rooms: buildRoomsPayload(),
+        priority
+      });
+      return generateSeatingPlan(id!, { priority });
+    },
+    onSuccess: (res) => {
+      setSaveError(null);
+      setSaveMessage(
+        `Generated Version ${res.plan.version}: ${res.allocatedCount} student(s) seated${
+          res.validation.valid ? ' (all 6 validations passed).' : ' (validation warnings found).'
+        }`
+      );
+      void queryClient.invalidateQueries({ queryKey: ['exam-detail', id] });
+    },
+    onError: (err) => {
+      setSaveMessage(null);
+      setSaveError(err instanceof ApiError ? err.message : 'Failed to generate seating plan');
+    }
+  });
+
   if (detailQuery.isLoading) {
     return <div className="p-8 text-sm text-slate-500">Loading exam details...</div>;
   }
@@ -155,35 +200,71 @@ export function ExamDetailPage() {
 
   const { exam, groups, eligibility, rooms, plans, busyInvigilators = {} } = detailQuery.data;
 
-  // Map invigilatorId -> list of selected room names currently using that invigilator
-  const invigilatorAssignedRooms = new Map<string, Array<{ roomId: string; roomName: string }>>();
+  // Track every slot assignment across all selected rooms to detect duplicates
+  const facultyOccurrences = new Map<
+    string,
+    Array<{ roomId: string; roomName: string; slotIdx: number }>
+  >();
   for (const r of sortedPreviewRooms) {
-    const invId = invigilatorMap[r.id];
-    if (!invId) continue;
-    const list = invigilatorAssignedRooms.get(invId) ?? [];
-    list.push({ roomId: r.id, roomName: r.name });
-    invigilatorAssignedRooms.set(invId, list);
+    const slots = invigilatorsMap[r.id] ?? [];
+    slots.forEach((fid, slotIdx) => {
+      if (!fid) return;
+      const list = facultyOccurrences.get(fid) ?? [];
+      list.push({ roomId: r.id, roomName: r.name, slotIdx });
+      facultyOccurrences.set(fid, list);
+    });
   }
 
-  // Per-room live invigilator conflicts (intra-exam duplicates or cross-exam same-slot clashes)
+  // Per-room live invigilator conflict detection
   const liveInvigilatorConflictByRoom = new Map<string, string[]>();
   for (const r of sortedPreviewRooms) {
-    const invId = invigilatorMap[r.id];
-    if (!invId) continue;
+    const slots = invigilatorsMap[r.id] ?? [];
     const msgs: string[] = [];
-    const sameExamRooms = invigilatorAssignedRooms.get(invId) ?? [];
-    if (sameExamRooms.length > 1) {
-      const others = sameExamRooms.filter((x) => x.roomId !== r.id).map((x) => x.roomName);
-      msgs.push(`Invigilator conflict: also assigned to ${others.join(', ')}`);
-    }
-    const ext = busyInvigilators[invId];
-    if (ext) {
-      msgs.push(`Invigilator conflict: booked in "${ext.examName}" (${ext.roomName})`);
-    }
+    const seenInThisRoom = new Set<string>();
+
+    slots.forEach((fid) => {
+      if (!fid) return;
+      if (seenInThisRoom.has(fid)) {
+        msgs.push('Invigilator conflict: same faculty selected twice in this room');
+      } else {
+        seenInThisRoom.add(fid);
+      }
+      const occs = facultyOccurrences.get(fid) ?? [];
+      const otherRooms = Array.from(
+        new Set(occs.filter((o) => o.roomId !== r.id).map((o) => o.roomName))
+      );
+      if (otherRooms.length > 0) {
+        msgs.push(`Invigilator conflict: also assigned to ${otherRooms.join(', ')}`);
+      }
+      const ext = busyInvigilators[fid];
+      if (ext) {
+        msgs.push(`Invigilator conflict: booked in "${ext.examName}" (${ext.roomName})`);
+      }
+    });
+
     if (msgs.length > 0) {
-      liveInvigilatorConflictByRoom.set(r.id, msgs);
+      liveInvigilatorConflictByRoom.set(r.id, Array.from(new Set(msgs)));
     }
   }
+
+  // Summary bar counts
+  const totalInvigilatorsRequired = sortedPreviewRooms.reduce(
+    (sum, r) => sum + r.requiredInvigilators,
+    0
+  );
+  const totalInvigilatorsAssigned = sortedPreviewRooms.reduce((sum, r) => {
+    const filled = (invigilatorsMap[r.id] ?? []).filter(Boolean).length;
+    return sum + filled;
+  }, 0);
+  const totalInvigilatorsPending = sortedPreviewRooms.reduce((sum, r) => {
+    const filled = (invigilatorsMap[r.id] ?? []).filter(Boolean).length;
+    return sum + Math.max(0, r.requiredInvigilators - filled);
+  }, 0);
+
+  const freeActiveFacultyCount = (facultyQuery.data?.items ?? []).filter(
+    (f) => f.isActive && !busyInvigilators[f.id]
+  ).length;
+  const facultyShortage = Math.max(0, totalInvigilatorsRequired - freeActiveFacultyCount);
 
   const liveEffectiveCapacity = sortedPreviewRooms.reduce((s, r) => s + r.effectiveCapacity, 0);
   const livePhysicalCapacity = sortedPreviewRooms.reduce((s, r) => s + r.physicalCapacity, 0);
@@ -202,71 +283,176 @@ export function ExamDetailPage() {
   function toggleRoom(roomId: string) {
     setSaveMessage(null);
     setSaveError(null);
+    const room = roomsById.get(roomId);
     setSelectedRoomIds((prev) => {
       if (prev.includes(roomId)) {
-        // Free up the invigilator when the room is unselected
-        setInvigilatorMap((invPrev) => {
+        // Free up all invigilators assigned to this room when deselected
+        setInvigilatorsMap((invPrev) => {
           const next = { ...invPrev };
           delete next[roomId];
           return next;
         });
         return prev.filter((x) => x !== roomId);
       }
+      // Initialize required empty slots for the newly selected room
+      setInvigilatorsMap((invPrev) => ({
+        ...invPrev,
+        [roomId]: padSlotsToMin(invPrev[roomId] ?? [], room?.requiredInvigilators ?? 1)
+      }));
       return [...prev, roomId];
+    });
+  }
+
+  function handleSlotChange(roomId: string, slotIdx: number, facultyId: string) {
+    setSaveError(null);
+    setInvigilatorsMap((prev) => {
+      const room = roomsById.get(roomId);
+      const minSlots = room?.requiredInvigilators ?? 0;
+      const slots = padSlotsToMin(prev[roomId] ?? [], Math.max(minSlots, slotIdx + 1));
+      slots[slotIdx] = facultyId;
+      return { ...prev, [roomId]: slots };
+    });
+  }
+
+  function handleAddSlot(roomId: string) {
+    setSaveError(null);
+    setInvigilatorsMap((prev) => {
+      const room = roomsById.get(roomId);
+      const maxSlots = room?.maxInvigilators ?? MAX_INVIGILATORS_PER_ROOM;
+      const slots = padSlotsToMin(prev[roomId] ?? [], room?.requiredInvigilators ?? 0);
+      if (slots.length >= maxSlots) return prev;
+      return { ...prev, [roomId]: [...slots, ''] };
+    });
+  }
+
+  function handleRemoveSlot(roomId: string, slotIdx: number) {
+    setSaveError(null);
+    setInvigilatorsMap((prev) => {
+      const room = roomsById.get(roomId);
+      const minSlots = room?.requiredInvigilators ?? 0;
+      const slots = [...(prev[roomId] ?? [])];
+      if (slots.length <= minSlots) return prev;
+      slots.splice(slotIdx, 1);
+      return { ...prev, [roomId]: slots };
+    });
+  }
+
+  function handleTrimExtraSlots(roomId: string, required: number) {
+    setSaveError(null);
+    setInvigilatorsMap((prev) => {
+      const slots = (prev[roomId] ?? []).slice(0, required);
+      return { ...prev, [roomId]: padSlotsToMin(slots, required) };
     });
   }
 
   function handleClearDuplicateInvigilators() {
     const seen = new Set<string>();
-    const next: Record<string, string> = { ...invigilatorMap };
+    const next: Record<string, string[]> = {};
     for (const r of sortedPreviewRooms) {
-      const invId = next[r.id];
-      if (!invId) continue;
-      if (seen.has(invId) || busyInvigilators[invId]) {
-        delete next[r.id];
-      } else {
-        seen.add(invId);
-      }
+      const slots = invigilatorsMap[r.id] ?? [];
+      next[r.id] = slots.map((fid) => {
+        if (!fid) return '';
+        if (seen.has(fid) || busyInvigilators[fid]) {
+          return '';
+        }
+        seen.add(fid);
+        return fid;
+      });
     }
-    setInvigilatorMap(next);
+    setInvigilatorsMap(next);
     setSaveError(null);
-    setSaveMessage('Cleared duplicate/conflicting invigilator selections. Click Save Rooms & Priority to persist.');
+    setSaveMessage(
+      'Cleared duplicate/conflicting invigilator selections. Click Save Rooms & Priority to persist.'
+    );
   }
 
   function handleAutoAssignInvigilators() {
-    const activeFaculty = (facultyQuery.data?.items ?? []).filter(
+    const examBranchCodes = new Set(groups.map((g) => g.branchCode.toUpperCase()));
+    const availablePool = (facultyQuery.data?.items ?? []).filter(
       (f) => f.isActive && !busyInvigilators[f.id]
     );
-    const used = new Set<string>();
-    const next: Record<string, string> = { ...invigilatorMap };
 
-    // Keep valid existing assignments first
+    const usedFaculty = new Set<string>();
+    const deptUseCount = new Map<string, number>();
+    const next: Record<string, string[]> = {};
+
+    // First preserve valid existing assignments
     for (const r of sortedPreviewRooms) {
-      const current = next[r.id];
-      if (current && !used.has(current) && !busyInvigilators[current]) {
-        used.add(current);
-      } else if (current) {
-        delete next[r.id];
+      const existing = padSlotsToMin(invigilatorsMap[r.id] ?? [], r.requiredInvigilators);
+      const cleaned = existing.map((fid) => {
+        if (fid && !usedFaculty.has(fid) && !busyInvigilators[fid]) {
+          usedFaculty.add(fid);
+          const fObj = availablePool.find((x) => x.id === fid);
+          const dept = (fObj?.department || fObj?.branch?.code || 'GENERAL').toUpperCase();
+          deptUseCount.set(dept, (deptUseCount.get(dept) ?? 0) + 1);
+          return fid;
+        }
+        return '';
+      });
+      next[r.id] = cleaned;
+    }
+
+    // Fill every empty slot up to requiredInvigilators, spreading across departments and avoiding exam's own branch departments when possible
+    let stillMissing = 0;
+    for (const r of sortedPreviewRooms) {
+      const slots = next[r.id];
+      const roomDepts = new Set<string>();
+      for (const fid of slots) {
+        if (!fid) continue;
+        const fObj = availablePool.find((x) => x.id === fid);
+        if (fObj) {
+          roomDepts.add((fObj.department || fObj.branch?.code || 'GENERAL').toUpperCase());
+        }
+      }
+
+      for (let idx = 0; idx < r.requiredInvigilators; idx += 1) {
+        if (slots[idx]) continue;
+
+        const candidates = availablePool.filter((f) => !usedFaculty.has(f.id));
+        if (candidates.length === 0) {
+          stillMissing += 1;
+          continue;
+        }
+
+        // Rank candidates:
+        // 1. Prefer department NOT matching exam's subject/branch codes
+        // 2. Prefer department NOT already present in this room
+        // 3. Prefer least-used department overall
+        candidates.sort((a, b) => {
+          const deptA = (a.department || a.branch?.code || 'GENERAL').toUpperCase();
+          const deptB = (b.department || b.branch?.code || 'GENERAL').toUpperCase();
+          const matchA = examBranchCodes.has(deptA) ? 1 : 0;
+          const matchB = examBranchCodes.has(deptB) ? 1 : 0;
+          if (matchA !== matchB) return matchA - matchB;
+
+          const inRoomA = roomDepts.has(deptA) ? 1 : 0;
+          const inRoomB = roomDepts.has(deptB) ? 1 : 0;
+          if (inRoomA !== inRoomB) return inRoomA - inRoomB;
+
+          return (deptUseCount.get(deptA) ?? 0) - (deptUseCount.get(deptB) ?? 0);
+        });
+
+        const pick = candidates[0];
+        const pickDept = (pick.department || pick.branch?.code || 'GENERAL').toUpperCase();
+        slots[idx] = pick.id;
+        usedFaculty.add(pick.id);
+        roomDepts.add(pickDept);
+        deptUseCount.set(pickDept, (deptUseCount.get(pickDept) ?? 0) + 1);
       }
     }
 
-    // Assign remaining available faculty 1-per-room
-    let poolIdx = 0;
-    for (const r of sortedPreviewRooms) {
-      if (next[r.id]) continue;
-      while (poolIdx < activeFaculty.length && used.has(activeFaculty[poolIdx].id)) {
-        poolIdx += 1;
-      }
-      if (poolIdx < activeFaculty.length) {
-        next[r.id] = activeFaculty[poolIdx].id;
-        used.add(activeFaculty[poolIdx].id);
-        poolIdx += 1;
-      }
+    setInvigilatorsMap(next);
+    if (stillMissing > 0) {
+      setSaveMessage(null);
+      setSaveError(
+        `Assigned as many free faculty as available, but ${stillMissing} invigilator slot(s) could not be filled due to insufficient free faculty.`
+      );
+    } else {
+      setSaveError(null);
+      setSaveMessage(
+        'Auto-assigned invigilators across all required slots (spreading departments and avoiding subject-matching departments where possible). Click Save Rooms & Priority to persist.'
+      );
     }
-
-    setInvigilatorMap(next);
-    setSaveError(null);
-    setSaveMessage('Auto-assigned available invigilators (one per room). Click Save Rooms & Priority to persist.');
   }
 
   function moveCustomRoom(index: number, delta: -1 | 1) {
@@ -280,28 +466,13 @@ export function ExamDetailPage() {
     });
   }
 
-  function handleSaveRooms() {
-    saveRoomsMut.mutate({
-      rooms: sortedPreviewRooms.map((r) => ({
-        roomId: r.id,
-        invigilatorId: invigilatorMap[r.id] || null
-      })),
-      priority: {
-        floorOrder,
-        benchDirection,
-        columnOrder,
-        customRoomOrder: sortedPreviewRooms.map((r) => r.id)
-      }
-    });
-  }
-
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <div className="flex items-center gap-2">
             <h1 className="text-2xl font-bold text-slate-900">{exam.name}</h1>
-            <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-indigo-50 text-indigo-700">
+            <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700">
               {exam.subjectMode === 'SAME_SUBJECT'
                 ? 'SAME_SUBJECT · 2/bench'
                 : 'DIFFERENT_SUBJECTS · 3/bench'}
@@ -339,11 +510,11 @@ export function ExamDetailPage() {
       {/* Group Breakdown & Register Numbers */}
       <section className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
         <div className="p-4 border-b border-slate-200 flex items-center justify-between">
-          <h2 className="font-semibold text-slate-900 text-sm">Exam Groups & Student Eligibility</h2>
+          <h2 className="font-semibold text-slate-900 text-sm">Exam Groups &amp; Student Eligibility</h2>
           <button
             type="button"
             onClick={() => setShowRegNos((v) => !v)}
-            className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:text-indigo-800"
+            className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 hover:text-emerald-900"
           >
             {showRegNos ? (
               <>
@@ -394,12 +565,12 @@ export function ExamDetailPage() {
         </div>
       </section>
 
-      {/* Room Selection & Conflict Checks */}
+      {/* Room Selection & Multi-Invigilator Assignment */}
       <section className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
         <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="font-semibold text-slate-900 text-sm">
-              Room Selection, Capacity & Conflict Checks
+              Room Selection, Capacity &amp; Invigilator Assignment
             </h2>
             <p className="text-xs text-slate-500">
               Selected: <strong>{sortedPreviewRooms.length}</strong> rooms · Physical:{' '}
@@ -435,11 +606,43 @@ export function ExamDetailPage() {
           </div>
         </div>
 
+        {/* Invigilator Summary Bar */}
+        <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-3 text-slate-700">
+            <span>
+              Selected rooms: <strong className="text-slate-900">{sortedPreviewRooms.length}</strong>
+            </span>
+            <span className="text-slate-300">|</span>
+            <span>
+              Invigilators required:{' '}
+              <strong className="text-slate-900">{totalInvigilatorsRequired}</strong>
+            </span>
+            <span className="text-slate-300">|</span>
+            <span>
+              Assigned:{' '}
+              <strong className="text-emerald-700">{totalInvigilatorsAssigned}</strong>
+            </span>
+            <span className="text-slate-300">|</span>
+            <span>
+              Pending:{' '}
+              <strong className={totalInvigilatorsPending > 0 ? 'text-amber-700' : 'text-emerald-700'}>
+                {totalInvigilatorsPending}
+              </strong>
+            </span>
+          </div>
+          {canManage && facultyShortage > 0 && (
+            <span className="inline-flex items-center gap-1 rounded-md bg-amber-100 px-2.5 py-1 font-semibold text-amber-900">
+              <AlertTriangle className="h-3.5 w-3.5" />
+              Only {freeActiveFacultyCount} free faculty available ({facultyShortage} short of required {totalInvigilatorsRequired})
+            </span>
+          )}
+        </div>
+
         {hasInvigilatorConflicts && (
           <div className="mx-4 mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-xs text-red-800">
             <div className="flex items-center gap-2 font-semibold">
               <AlertTriangle className="h-4 w-4 shrink-0" />
-              Invigilator conflict detected: each invigilator can only supervise one room per exam date &amp; session.
+              Invigilator conflict detected: each faculty member can only supervise one room per exam date &amp; session (and cannot occupy two slots in the same room).
             </div>
             {canManage && (
               <button
@@ -462,7 +665,7 @@ export function ExamDetailPage() {
                 <th className="px-4 py-3">Location</th>
                 <th className="px-4 py-3">Physical Cap.</th>
                 <th className="px-4 py-3">Effective Cap.</th>
-                <th className="px-4 py-3">Invigilator</th>
+                <th className="px-4 py-3 min-w-[290px]">Invigilators</th>
                 <th className="px-4 py-3">Checks</th>
               </tr>
             </thead>
@@ -473,7 +676,22 @@ export function ExamDetailPage() {
                 const allRoomConflicts = Array.from(
                   new Set([...room.conflicts, ...roomInvConflicts])
                 );
-                const currentInvId = invigilatorMap[room.id] ?? '';
+
+                const rawSlots = invigilatorsMap[room.id] ?? [];
+                const displaySlots = isChecked
+                  ? padSlotsToMin(rawSlots, room.requiredInvigilators)
+                  : [];
+                const assignedCount = displaySlots.filter(Boolean).length;
+                const missingInvCount = isChecked
+                  ? Math.max(0, room.requiredInvigilators - assignedCount)
+                  : 0;
+                const maxAllowed = room.maxInvigilators ?? MAX_INVIGILATORS_PER_ROOM;
+                const hasExcessOverRequired =
+                  isChecked &&
+                  room.seatedCount !== null &&
+                  assignedCount > room.requiredInvigilators &&
+                  room.requiredInvigilators < rawSlots.filter(Boolean).length;
+
                 return (
                   <tr
                     key={room.id}
@@ -481,20 +699,20 @@ export function ExamDetailPage() {
                       room.hasBlockingConflict || roomInvConflicts.length > 0
                         ? 'bg-red-50/50'
                         : isChecked
-                        ? 'bg-indigo-50/40'
+                        ? 'bg-emerald-50/30'
                         : ''
                     }
                   >
-                    <td className="px-4 py-2.5">
+                    <td className="px-4 py-2.5 align-top">
                       <input
                         type="checkbox"
                         disabled={!canManage || room.hasBlockingConflict}
                         checked={isChecked}
                         onChange={() => toggleRoom(room.id)}
-                        className="rounded border-slate-300 text-indigo-600 disabled:opacity-40"
+                        className="mt-1 rounded border-slate-300 text-emerald-600 disabled:opacity-40"
                       />
                     </td>
-                    <td className="px-4 py-2.5 font-semibold text-slate-900">
+                    <td className="px-4 py-2.5 align-top font-semibold text-slate-900">
                       {room.name}
                       {room.type === 'DRAWING_HALL' && (
                         <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">
@@ -507,67 +725,152 @@ export function ExamDetailPage() {
                         </span>
                       )}
                     </td>
-                    <td className="px-4 py-2.5 text-slate-600">
+                    <td className="px-4 py-2.5 align-top text-slate-600">
                       {room.building}, F{room.floor}
                     </td>
-                    <td className="px-4 py-2.5">{room.physicalCapacity}</td>
-                    <td className="px-4 py-2.5 font-semibold text-indigo-700">
+                    <td className="px-4 py-2.5 align-top">{room.physicalCapacity}</td>
+                    <td className="px-4 py-2.5 align-top font-semibold text-emerald-700">
                       {room.effectiveCapacity}{' '}
                       <span className="text-xs font-normal text-slate-500">
                         ({room.effectivePerBench}/bench)
                       </span>
+                      {room.seatedCount !== null && (
+                        <p className="text-[11px] font-normal text-slate-500">
+                          Seated: {room.seatedCount} (max {room.actualMaxPerBench}/bench)
+                        </p>
+                      )}
                     </td>
-                    <td className="px-4 py-2.5">
-                      <select
-                        disabled={!canManage || !isChecked}
-                        value={currentInvId}
-                        onChange={(e) => {
-                          setSaveError(null);
-                          setInvigilatorMap((prev) => ({ ...prev, [room.id]: e.target.value }));
-                        }}
-                        className={`rounded border px-2 py-1 text-xs disabled:opacity-40 ${
-                          roomInvConflicts.length > 0
-                            ? 'border-red-400 bg-red-50 text-red-900'
-                            : 'border-slate-300 bg-white'
-                        }`}
-                      >
-                        <option value="">Unassigned</option>
-                        {facultyQuery.data?.items
-                          .filter((f) => f.isActive || f.id === currentInvId)
-                          .map((f) => {
-                            const otherAssigned = (invigilatorAssignedRooms.get(f.id) ?? []).find(
-                              (x) => x.roomId !== room.id
-                            );
-                            const externalBooking = busyInvigilators[f.id];
-                            const isDisabled =
-                              Boolean(otherAssigned) ||
-                              (Boolean(externalBooking) && f.id !== currentInvId);
-                            const suffix = otherAssigned
-                              ? ` — Already assigned to ${otherAssigned.roomName}`
-                              : externalBooking
-                              ? ` — Booked in ${externalBooking.examName} (${externalBooking.roomName})`
-                              : '';
+                    <td className="px-4 py-2.5 align-top">
+                      {!isChecked ? (
+                        <span className="text-xs text-slate-400">Select room to assign</span>
+                      ) : (
+                        <div className="space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <span
+                              className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${
+                                missingInvCount > 0
+                                  ? 'bg-amber-100 text-amber-800'
+                                  : 'bg-emerald-100 text-emerald-800'
+                              }`}
+                            >
+                              Invigilators {assignedCount}/{room.requiredInvigilators} assigned
+                            </span>
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
+                              {room.requiredReason}
+                            </span>
+                          </div>
+
+                          {hasExcessOverRequired && canManage && (
+                            <div className="flex items-center justify-between gap-2 rounded bg-amber-50 border border-amber-200 px-2 py-1 text-[11px] text-amber-900">
+                              <span>
+                                Required count is now {room.requiredInvigilators} (keeping extra assignments).
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleTrimExtraSlots(room.id, room.requiredInvigilators)
+                                }
+                                className="underline font-semibold whitespace-nowrap"
+                              >
+                                Trim to {room.requiredInvigilators}
+                              </button>
+                            </div>
+                          )}
+
+                          {displaySlots.map((selectedFacId, slotIdx) => {
+                            const slotNo = slotIdx + 1;
+                            const isExtraSlot = slotIdx >= room.requiredInvigilators;
                             return (
-                              <option key={f.id} value={f.id} disabled={isDisabled}>
-                                {f.name} ({f.role})
-                                {suffix}
-                              </option>
+                              <div key={slotIdx} className="flex items-center gap-1.5">
+                                <span className="text-[11px] font-medium text-slate-600 w-28 shrink-0">
+                                  {formatInvigilatorSlotLabel(slotNo)}
+                                </span>
+                                <select
+                                  disabled={!canManage}
+                                  value={selectedFacId}
+                                  onChange={(e) =>
+                                    handleSlotChange(room.id, slotIdx, e.target.value)
+                                  }
+                                  className={`flex-1 min-w-0 rounded border px-2 py-1 text-xs disabled:opacity-40 ${
+                                    roomInvConflicts.length > 0 && selectedFacId
+                                      ? 'border-red-400 bg-red-50 text-red-900'
+                                      : 'border-slate-300 bg-white'
+                                  }`}
+                                >
+                                  <option value="">Unassigned</option>
+                                  {facultyQuery.data?.items
+                                    .filter((f) => f.isActive || f.id === selectedFacId)
+                                    .map((f) => {
+                                      const occs = facultyOccurrences.get(f.id) ?? [];
+                                      const otherSlot = occs.find(
+                                        (o) => !(o.roomId === room.id && o.slotIdx === slotIdx)
+                                      );
+                                      const externalBooking = busyInvigilators[f.id];
+                                      const isDisabled =
+                                        Boolean(otherSlot) ||
+                                        (Boolean(externalBooking) && f.id !== selectedFacId);
+                                      const suffix = otherSlot
+                                        ? ` — Already assigned to ${otherSlot.roomName}`
+                                        : externalBooking
+                                        ? ` — Booked in ${externalBooking.examName} (${externalBooking.roomName})`
+                                        : f.department
+                                        ? ` (${f.department})`
+                                        : '';
+                                      return (
+                                        <option key={f.id} value={f.id} disabled={isDisabled}>
+                                          {f.name}
+                                          {suffix}
+                                        </option>
+                                      );
+                                    })}
+                                </select>
+                                {canManage && isExtraSlot && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveSlot(room.id, slotIdx)}
+                                    title="Remove extra invigilator slot"
+                                    className="p-1 text-slate-400 hover:text-red-600 rounded"
+                                  >
+                                    <X className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
+                              </div>
                             );
                           })}
-                      </select>
+
+                          {canManage && displaySlots.length < maxAllowed && (
+                            <button
+                              type="button"
+                              onClick={() => handleAddSlot(room.id)}
+                              className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 hover:text-emerald-900"
+                            >
+                              <Plus className="h-3 w-3" />
+                              Add invigilator (max {maxAllowed})
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </td>
-                    <td className="px-4 py-2.5 text-xs">
+                    <td className="px-4 py-2.5 align-top text-xs space-y-1">
                       {allRoomConflicts.map((c, i) => (
                         <p key={i} className="text-red-700 font-medium">
                           {c}
                         </p>
                       ))}
+                      {isChecked && allRoomConflicts.length === 0 && missingInvCount > 0 && (
+                        <p className="text-amber-700 font-medium">
+                          Needs {missingInvCount} more invigilator{missingInvCount > 1 ? 's' : ''}
+                        </p>
+                      )}
+                      {isChecked && allRoomConflicts.length === 0 && missingInvCount === 0 && (
+                        <p className="text-emerald-700 font-medium">Invigilators complete</p>
+                      )}
                       {room.warnings.map((w, i) => (
                         <p key={i} className="text-amber-700">
                           {w}
                         </p>
                       ))}
-                      {allRoomConflicts.length === 0 && room.warnings.length === 0 && (
+                      {!isChecked && allRoomConflicts.length === 0 && room.warnings.length === 0 && (
                         <span className="text-emerald-700">Ready</span>
                       )}
                     </td>
@@ -581,7 +884,7 @@ export function ExamDetailPage() {
 
       {/* Priority Settings & Sorted Room Preview */}
       <section className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
-        <h2 className="font-semibold text-slate-900 text-sm">Priority & Seating Direction</h2>
+        <h2 className="font-semibold text-slate-900 text-sm">Priority &amp; Seating Direction</h2>
 
         {saveMessage && (
           <p className="text-sm text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
@@ -648,7 +951,7 @@ export function ExamDetailPage() {
                   key={r.id}
                   className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs"
                 >
-                  <span className="font-bold text-indigo-700">#{idx + 1}</span>
+                  <span className="font-bold text-emerald-700">#{idx + 1}</span>
                   <span className="font-semibold text-slate-900">{r.name}</span>
                   <span className="text-slate-500">
                     (F{r.floor}, eff. {r.effectiveCapacity})
@@ -659,7 +962,7 @@ export function ExamDetailPage() {
                         type="button"
                         disabled={idx === 0}
                         onClick={() => moveCustomRoom(idx, -1)}
-                        className="p-0.5 text-slate-500 hover:text-indigo-700 disabled:opacity-30"
+                        className="p-0.5 text-slate-500 hover:text-emerald-700 disabled:opacity-30"
                         title="Move earlier"
                       >
                         <ArrowUp className="h-3.5 w-3.5" />
@@ -668,7 +971,7 @@ export function ExamDetailPage() {
                         type="button"
                         disabled={idx === sortedPreviewRooms.length - 1}
                         onClick={() => moveCustomRoom(idx, 1)}
-                        className="p-0.5 text-slate-500 hover:text-indigo-700 disabled:opacity-30"
+                        className="p-0.5 text-slate-500 hover:text-emerald-700 disabled:opacity-30"
                         title="Move later"
                       >
                         <ArrowDown className="h-3.5 w-3.5" />
@@ -686,7 +989,7 @@ export function ExamDetailPage() {
             <button
               type="button"
               disabled={saveRoomsMut.isPending || hasInvigilatorConflicts}
-              onClick={handleSaveRooms}
+              onClick={() => saveRoomsMut.mutate()}
               title={
                 hasInvigilatorConflicts
                   ? 'Resolve invigilator conflicts before saving'
@@ -707,7 +1010,7 @@ export function ExamDetailPage() {
                   ? 'Generate a new versioned seating plan'
                   : 'Resolve capacity shortage or room conflicts first'
               }
-              className="rounded-lg bg-indigo-600 px-5 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed"
+              className="rounded-lg bg-emerald-600 px-5 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed"
             >
               {generateMut.isPending ? 'Generating...' : 'Generate Seating Plan'}
             </button>
@@ -738,7 +1041,7 @@ export function ExamDetailPage() {
                 </div>
                 <Link
                   to={`/plans/${p.id}/layout`}
-                  className="rounded-lg bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
+                  className="rounded-lg bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
                 >
                   Open Bench Layout
                 </Link>

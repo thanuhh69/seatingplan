@@ -629,8 +629,14 @@ export function PlanLayoutPage() {
                     ·{' '}
                     {layout.columns.length} Columns ·{' '}
                     Max {Math.max(...layout.columns.map((c) => c.benchCount))} Rows ·{' '}
-                    {layout.room.effectivePerBench} seat(s)/bench · Invigilator:{' '}
-                    {layout.room.invigilatorName ?? 'Unassigned'}
+                    {layout.room.effectivePerBench} seat(s)/bench · Invigilators:{' '}
+                    {layout.room.invigilators && layout.room.invigilators.length > 0
+                      ? layout.room.invigilators
+                          .slice()
+                          .sort((a, b) => a.slotNo - b.slotNo)
+                          .map((i) => `${i.name}${i.role === 'CHIEF_INVIGILATOR' ? ' (Chief)' : ''}`)
+                          .join(', ')
+                      : layout.room.invigilatorName ?? 'Unassigned'}
                   </p>
                 </div>
                 <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-slate-100 text-slate-700">

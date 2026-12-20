@@ -37,6 +37,20 @@ export interface ExamListItem {
   plans: Array<{ id: string; version: number; status: string; publishedAt: string | null }>;
 }
 
+export interface ExamRoomInvigilatorItem {
+  facultyId: string;
+  slotNo: number;
+  role: 'CHIEF_INVIGILATOR' | 'INVIGILATOR';
+  faculty: {
+    id: string;
+    name: string;
+    email: string;
+    phone?: string | null;
+    department?: string | null;
+    role: string;
+  };
+}
+
 export interface ExamRoomStatus {
   id: string;
   name: string;
@@ -53,6 +67,11 @@ export interface ExamRoomStatus {
   physicalCapacity: number;
   effectivePerBench: number;
   effectiveCapacity: number;
+  actualMaxPerBench: number | null;
+  seatedCount: number | null;
+  requiredInvigilators: number;
+  requiredReason: string;
+  maxInvigilators: number;
   conflicts: string[];
   warnings: string[];
   hasBlockingConflict: boolean;
@@ -60,6 +79,7 @@ export interface ExamRoomStatus {
   priorityOrder: number | null;
   invigilatorId: string | null;
   invigilator: { id: string; name: string; email: string; role: string } | null;
+  invigilators: ExamRoomInvigilatorItem[];
 }
 
 export interface ExamPlanSummary {
@@ -167,7 +187,15 @@ export const createExam = (body: {
 export const updateExamRooms = (
   examId: string,
   body: {
-    rooms: Array<{ roomId: string; invigilatorId?: string | null }>;
+    rooms: Array<{
+      roomId: string;
+      invigilatorId?: string | null;
+      invigilators?: Array<{
+        facultyId: string;
+        slotNo?: number;
+        role?: 'CHIEF_INVIGILATOR' | 'INVIGILATOR';
+      }>;
+    }>;
     priority: PriorityConfig;
   }
 ) =>

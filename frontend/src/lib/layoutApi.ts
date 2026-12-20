@@ -105,6 +105,14 @@ export interface RoomLayoutResponse {
     studentsPerBench: number;
     totalBenches: number;
     invigilatorName: string | null;
+    invigilators?: Array<{
+      facultyId: string;
+      name: string;
+      email: string | null;
+      phone: string | null;
+      slotNo: number;
+      role: 'CHIEF_INVIGILATOR' | 'INVIGILATOR';
+    }>;
   };
   counters: {
     totalBenches: number;

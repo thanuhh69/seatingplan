@@ -9,6 +9,10 @@ import {
 } from '../lib/pagination.js';
 import { writeAuditLog } from '../lib/audit.js';
 import { revalidatePlanById } from './plans.js';
+import {
+  calculateRequiredInvigilators,
+  computeActualRoomDensities
+} from '../config/invigilatorConfig.js';
 
 export type PostPublishHook = (params: {
   examId: string;
@@ -135,58 +139,148 @@ export async function publishRoutes(app: FastifyInstance): Promise<void> {
           );
         }
 
-        // Enforce one invigilator = one room per exam date + session on publish
-        const examWithRooms = await tx.exam.findUnique({
-          where: { id: plan.examId },
-          include: {
-            rooms: {
-              include: {
-                room: { select: { name: true } },
-                invigilator: { select: { id: true, name: true } }
+        // Enforce one invigilator = one room per exam date + session AND minimum required invigilators on publish
+        const [examWithRooms, planAllocations] = await Promise.all([
+          tx.exam.findUnique({
+            where: { id: plan.examId },
+            include: {
+              rooms: {
+                include: {
+                  room: {
+                    select: {
+                      id: true,
+                      name: true,
+                      type: true,
+                      studentsPerBench: true
+                    }
+                  },
+                  invigilator: { select: { id: true, name: true } },
+                  invigilators: {
+                    orderBy: { slotNo: 'asc' },
+                    include: { faculty: { select: { id: true, name: true } } }
+                  }
+                }
               }
             }
-          }
-        });
+          }),
+          tx.allocation.findMany({
+            where: { planId },
+            select: { roomId: true, columnNo: true, benchNo: true }
+          })
+        ]);
+
         if (examWithRooms) {
+          const actualDensities = computeActualRoomDensities(planAllocations);
           const seenInv = new Map<string, string>();
           const assignedInvIds: string[] = [];
+          const shortRooms: string[] = [];
+
           for (const er of examWithRooms.rooms) {
-            if (!er.invigilatorId) continue;
-            const prevRoom = seenInv.get(er.invigilatorId);
-            if (prevRoom) {
-              throw Object.assign(
-                new Error(
-                  `Publishing blocked: Invigilator conflict — ${er.invigilator?.name ?? er.invigilatorId} is assigned to both ${prevRoom} and ${er.room.name}`
-                ),
-                { statusCode: 409 }
+            const roomInvList =
+              er.invigilators.length > 0
+                ? er.invigilators.map((i) => ({ id: i.faculty.id, name: i.faculty.name }))
+                : er.invigilator
+                ? [{ id: er.invigilator.id, name: er.invigilator.name }]
+                : [];
+
+            // Check duplicate faculty within same room or across rooms
+            const seenInRoom = new Set<string>();
+            for (const inv of roomInvList) {
+              if (seenInRoom.has(inv.id)) {
+                throw Object.assign(
+                  new Error(
+                    `Publishing blocked: Invigilator conflict — ${inv.name} is assigned twice in room ${er.room.name}`
+                  ),
+                  { statusCode: 409 }
+                );
+              }
+              seenInRoom.add(inv.id);
+
+              const prevRoom = seenInv.get(inv.id);
+              if (prevRoom) {
+                throw Object.assign(
+                  new Error(
+                    `Publishing blocked: Invigilator conflict — ${inv.name} is assigned to both ${prevRoom} and ${er.room.name}`
+                  ),
+                  { statusCode: 409 }
+                );
+              }
+              seenInv.set(inv.id, er.room.name);
+              assignedInvIds.push(inv.id);
+            }
+
+            // Check minimum required invigilators based on ACTUAL max seated per bench in the plan
+            const density = actualDensities.get(er.room.id) ?? { seatedCount: 0, maxPerBench: 0 };
+            const effectivePerBench =
+              er.room.type === 'DRAWING_HALL'
+                ? 1
+                : examWithRooms.subjectMode === 'SAME_SUBJECT'
+                ? Math.min(er.room.studentsPerBench, 2)
+                : Math.min(er.room.studentsPerBench, 3);
+
+            const req = calculateRequiredInvigilators({
+              roomType: er.room.type,
+              actualMaxPerBench: density.maxPerBench,
+              seatedCount: density.seatedCount,
+              effectivePerBench
+            });
+
+            if (roomInvList.length < req.required) {
+              shortRooms.push(
+                `${er.room.name} (${roomInvList.length}/${req.required} assigned — ${req.reason})`
               );
             }
-            seenInv.set(er.invigilatorId, er.room.name);
-            assignedInvIds.push(er.invigilatorId);
+          }
+
+          if (shortRooms.length > 0) {
+            throw Object.assign(
+              new Error(
+                `Publishing blocked: insufficient invigilators assigned for room(s): ${shortRooms.join('; ')}`
+              ),
+              { statusCode: 409 }
+            );
           }
 
           if (assignedInvIds.length > 0) {
-            const crossClashes = await tx.examRoom.findMany({
-              where: {
-                invigilatorId: { in: assignedInvIds },
-                examId: { not: examWithRooms.id },
-                exam: { date: examWithRooms.date, session: examWithRooms.session }
-              },
-              include: {
-                invigilator: { select: { name: true } },
-                room: { select: { name: true } },
-                exam: { select: { name: true } }
-              }
-            });
-            if (crossClashes.length > 0) {
-              const clashMsg = crossClashes
-                .map(
-                  (c) =>
-                    `${c.invigilator?.name ?? c.invigilatorId} is booked in "${c.exam.name}" (${c.room.name})`
-                )
-                .join('; ');
+            const [crossJoinClashes, crossLegacyClashes] = await Promise.all([
+              tx.examRoomInvigilator.findMany({
+                where: {
+                  facultyId: { in: assignedInvIds },
+                  examId: { not: examWithRooms.id },
+                  exam: { date: examWithRooms.date, session: examWithRooms.session }
+                },
+                include: {
+                  faculty: { select: { name: true } },
+                  examRoom: { include: { room: { select: { name: true } } } },
+                  exam: { select: { name: true } }
+                }
+              }),
+              tx.examRoom.findMany({
+                where: {
+                  invigilatorId: { in: assignedInvIds },
+                  examId: { not: examWithRooms.id },
+                  exam: { date: examWithRooms.date, session: examWithRooms.session }
+                },
+                include: {
+                  invigilator: { select: { name: true } },
+                  room: { select: { name: true } },
+                  exam: { select: { name: true } }
+                }
+              })
+            ]);
+            const clashMsgs: string[] = [];
+            for (const c of crossJoinClashes) {
+              clashMsgs.push(
+                `${c.faculty.name} is booked in "${c.exam.name}" (${c.examRoom.room.name})`
+              );
+            }
+            for (const c of crossLegacyClashes) {
+              const msg = `${c.invigilator?.name ?? c.invigilatorId} is booked in "${c.exam.name}" (${c.room.name})`;
+              if (!clashMsgs.includes(msg)) clashMsgs.push(msg);
+            }
+            if (clashMsgs.length > 0) {
               throw Object.assign(
-                new Error(`Publishing blocked: Invigilator conflict — ${clashMsg}`),
+                new Error(`Publishing blocked: Invigilator conflict — ${clashMsgs.join('; ')}`),
                 { statusCode: 409 }
               );
             }

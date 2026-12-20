@@ -5,7 +5,8 @@ import { sendEmail, type EmailAttachment } from './mailer.js';
 import { sendWhatsApp } from './whatsapp.js';
 import { loadPlanReportBundle } from './reportData.js';
 import { generateStudentWisePdf } from './reportGenerators.js';
-import type { RoomSnapshotEntry } from '../routes/plans.js';
+import type { RoomInvigilatorSnapshot, RoomSnapshotEntry } from '../routes/plans.js';
+import { formatInvigilatorRole } from '../config/invigilatorConfig.js';
 
 function formatExamTypeLabel(type: string): string {
   switch (type) {
@@ -91,8 +92,23 @@ export interface InvigilatorNotificationPayload {
   templateParams: string[];
 }
 
-function formatRoomsShort(rooms: RoomSnapshotEntry[]): string {
-  return rooms.map((r) => `Room ${r.name} (${r.building}, Floor ${r.floor})`).join('; ');
+export interface InvigilatorRoomAssignment {
+  room: RoomSnapshotEntry;
+  role: 'CHIEF_INVIGILATOR' | 'INVIGILATOR';
+  coInvigilators: string[];
+}
+
+function formatRoomsShort(assignments: InvigilatorRoomAssignment[]): string {
+  return assignments
+    .map((a) => {
+      const base = `Room ${a.room.name} (${a.room.building}, Floor ${a.room.floor})`;
+      const co =
+        a.coInvigilators.length > 0
+          ? `. Co-invigilator${a.coInvigilators.length > 1 ? 's' : ''}: ${a.coInvigilators.join(', ')}`
+          : '';
+      return `${base}${co}`;
+    })
+    .join('; ');
 }
 
 export function buildInvigilatorDutyPayload(params: {
@@ -106,12 +122,23 @@ export function buildInvigilatorDutyPayload(params: {
   version: number;
   replacesVersion: number | null;
   rooms: RoomSnapshotEntry[];
+  assignments?: InvigilatorRoomAssignment[];
 }): InvigilatorNotificationPayload {
   const collegeName = getEnv().COLLEGE_NAME;
   const examTypeLabel = formatExamTypeLabel(params.examType);
   const timeRange = `${params.startTime} – ${params.endTime} (${params.session})`;
-  const roomNames = params.rooms.map((r) => r.name).join(', ');
-  const roomsDetailed = formatRoomsShort(params.rooms);
+  const normalizedAssignments: InvigilatorRoomAssignment[] =
+    params.assignments && params.assignments.length > 0
+      ? params.assignments
+      : params.rooms.map((room) => ({
+          room,
+          role: 'CHIEF_INVIGILATOR',
+          coInvigilators: []
+        }));
+
+  const primaryRoleLabel = formatInvigilatorRole(normalizedAssignments[0]?.role ?? 'INVIGILATOR');
+  const roomNames = normalizedAssignments.map((a) => a.room.name).join(', ');
+  const roomsDetailed = formatRoomsShort(normalizedAssignments);
 
   const replacementPrefix = params.replacesVersion
     ? `[UPDATED v${params.version} — Replaces v${params.replacesVersion}] `
@@ -122,16 +149,22 @@ export function buildInvigilatorDutyPayload(params: {
 
   const subject = `${replacementPrefix}Invigilation Duty – ${examTypeLabel} – ${params.examDate}`;
 
-  // Plain-text fallback (STRICT RULE: room/building/floor/date/session/time ONLY, NO student lists)
-  const roomLines = params.rooms.map(
-    (r) => `  • Room ${r.name} — ${r.building}, Floor ${r.floor}`
-  );
+  // Plain-text fallback (STRICT RULE: room/building/floor/date/session/time/co-invigilator ONLY, NO student lists)
+  const roomLines = normalizedAssignments.map((a) => {
+    const roleLabel = formatInvigilatorRole(a.role);
+    const coText =
+      a.coInvigilators.length > 0
+        ? ` | Co-invigilator${a.coInvigilators.length > 1 ? 's' : ''}: ${a.coInvigilators.join(', ')}`
+        : '';
+    return `  • Room ${a.room.name} — ${a.room.building}, Floor ${a.room.floor} (${roleLabel}${coText})`;
+  });
   const text = [
     `Dear ${params.facultyName},`,
     '',
     replacementNotice +
-      `You have been assigned as Invigilator for ${examTypeLabel} (${params.examName}) at ${collegeName}.`,
+      `You have been assigned as ${primaryRoleLabel} for ${examTypeLabel} (${params.examName}) at ${collegeName}.`,
     '',
+    `Role:     ${primaryRoleLabel}`,
     `Date:     ${params.examDate}`,
     `Session:  ${params.session}`,
     `Time:     ${params.startTime} – ${params.endTime}`,
@@ -145,21 +178,23 @@ export function buildInvigilatorDutyPayload(params: {
     `${collegeName} — Examination Cell`
   ].join('\n');
 
-  const htmlRoomRows = params.rooms
-    .map(
-      (r) =>
-        `<tr>
-          <td style="padding:8px 12px;border:1px solid #e2e8f0;font-weight:600;">Room ${escapeHtml(r.name)}</td>
-          <td style="padding:8px 12px;border:1px solid #e2e8f0;">${escapeHtml(r.building)}</td>
-          <td style="padding:8px 12px;border:1px solid #e2e8f0;">Floor ${r.floor}</td>
-        </tr>`
-    )
+  const htmlRoomRows = normalizedAssignments
+    .map((a) => {
+      const roleLabel = formatInvigilatorRole(a.role);
+      const coText = a.coInvigilators.length > 0 ? a.coInvigilators.join(', ') : 'None';
+      return `<tr>
+          <td style="padding:8px 12px;border:1px solid #e2e8f0;font-weight:600;">Room ${escapeHtml(a.room.name)}</td>
+          <td style="padding:8px 12px;border:1px solid #e2e8f0;">${escapeHtml(a.room.building)}, Floor ${a.room.floor}</td>
+          <td style="padding:8px 12px;border:1px solid #e2e8f0;">${escapeHtml(roleLabel)}</td>
+          <td style="padding:8px 12px;border:1px solid #e2e8f0;">${escapeHtml(coText)}</td>
+        </tr>`;
+    })
     .join('');
 
   const html = `<!doctype html>
 <html>
 <body style="font-family:Arial,Helvetica,sans-serif;color:#0f172a;background:#f8fafc;padding:24px;">
-  <div style="max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;">
+  <div style="max-width:640px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;">
     <div style="background:#059669;color:#ffffff;padding:18px 24px;">
       <h2 style="margin:0;font-size:18px;">${escapeHtml(collegeName)}</h2>
       <p style="margin:4px 0 0;font-size:13px;opacity:0.95;">Examination Cell — Invigilation Duty Notice</p>
@@ -173,7 +208,7 @@ export function buildInvigilatorDutyPayload(params: {
             </div>`
           : ''
       }
-      <p>You have been assigned as <strong>Invigilator</strong> for <strong>${escapeHtml(examTypeLabel)}</strong> (${escapeHtml(params.examName)}).</p>
+      <p>You have been assigned as <strong>${escapeHtml(primaryRoleLabel)}</strong> for <strong>${escapeHtml(examTypeLabel)}</strong> (${escapeHtml(params.examName)}).</p>
       <table style="width:100%;border-collapse:collapse;margin:14px 0;font-size:13px;">
         <tr><td style="padding:6px 10px;background:#f1f5f9;font-weight:600;width:120px;">Date</td><td style="padding:6px 10px;border:1px solid #e2e8f0;">${escapeHtml(params.examDate)}</td></tr>
         <tr><td style="padding:6px 10px;background:#f1f5f9;font-weight:600;">Time / Session</td><td style="padding:6px 10px;border:1px solid #e2e8f0;">${escapeHtml(timeRange)}</td></tr>
@@ -183,8 +218,9 @@ export function buildInvigilatorDutyPayload(params: {
         <thead>
           <tr style="background:#ecfdf5;text-align:left;">
             <th style="padding:8px 12px;border:1px solid #e2e8f0;">Room</th>
-            <th style="padding:8px 12px;border:1px solid #e2e8f0;">Building / Block</th>
-            <th style="padding:8px 12px;border:1px solid #e2e8f0;">Floor</th>
+            <th style="padding:8px 12px;border:1px solid #e2e8f0;">Location</th>
+            <th style="padding:8px 12px;border:1px solid #e2e8f0;">Role</th>
+            <th style="padding:8px 12px;border:1px solid #e2e8f0;">Co-invigilator(s)</th>
           </tr>
         </thead>
         <tbody>${htmlRoomRows}</tbody>
@@ -200,7 +236,7 @@ export function buildInvigilatorDutyPayload(params: {
 </body>
 </html>`;
 
-  const whatsappBody = `Dear ${params.facultyName}, you have been assigned as Invigilator for ${examTypeLabel} at ${collegeName}. Date: ${params.examDate} | Time: ${timeRange}. Room: ${roomsDetailed}. Please report 20 minutes before the exam. Contact the Exam Cell for any queries. - Exam Cell`;
+  const whatsappBody = `Dear ${params.facultyName}, you have been assigned as ${primaryRoleLabel} for ${examTypeLabel} at ${collegeName}. Date: ${params.examDate} | Time: ${timeRange}. ${roomsDetailed}. Please report 20 minutes before the exam. Contact the Exam Cell for any queries. - Exam Cell`;
 
   return {
     subject,
@@ -231,7 +267,9 @@ export function buildInvigilatorCancellationPayload(params: {
   const collegeName = getEnv().COLLEGE_NAME;
   const examTypeLabel = formatExamTypeLabel(params.examType);
   const timeRange = `${params.startTime} – ${params.endTime} (${params.session})`;
-  const roomsDetailed = formatRoomsShort(params.previousRooms);
+  const roomsDetailed = params.previousRooms
+    .map((r) => `Room ${r.name} (${r.building}, Floor ${r.floor})`)
+    .join('; ');
 
   const subject = `Invigilation Duty Cancelled – ${examTypeLabel} – ${params.examDate}`;
   const text = [
@@ -430,34 +468,85 @@ async function deliverWhatsAppAndLog(params: {
   }
 }
 
-function groupRoomsByInvigilator(
-  snapshot: RoomSnapshotEntry[]
-): Map<string, { facultyId: string | null; fallbackName: string; fallbackEmail: string | null; rooms: RoomSnapshotEntry[] }> {
+function getRoomInvigilatorsFromSnapshot(room: RoomSnapshotEntry): RoomInvigilatorSnapshot[] {
+  if (room.invigilators && room.invigilators.length > 0) {
+    return room.invigilators;
+  }
+  if (room.invigilatorId || room.invigilatorEmail) {
+    return [
+      {
+        facultyId: room.invigilatorId ?? room.invigilatorEmail ?? '',
+        name: room.invigilatorName ?? 'Faculty Member',
+        email: room.invigilatorEmail ?? null,
+        phone: null,
+        slotNo: 1,
+        role: 'CHIEF_INVIGILATOR'
+      }
+    ];
+  }
+  return [];
+}
+
+function groupRoomsByInvigilator(snapshot: RoomSnapshotEntry[]): Map<
+  string,
+  {
+    facultyId: string | null;
+    fallbackName: string;
+    fallbackEmail: string | null;
+    rooms: RoomSnapshotEntry[];
+    assignments: InvigilatorRoomAssignment[];
+  }
+> {
   const map = new Map<
     string,
-    { facultyId: string | null; fallbackName: string; fallbackEmail: string | null; rooms: RoomSnapshotEntry[] }
+    {
+      facultyId: string | null;
+      fallbackName: string;
+      fallbackEmail: string | null;
+      rooms: RoomSnapshotEntry[];
+      assignments: InvigilatorRoomAssignment[];
+    }
   >();
+
   for (const room of snapshot) {
-    const key = room.invigilatorId || room.invigilatorEmail;
-    if (!key) continue;
-    const existing = map.get(key);
-    if (existing) {
-      existing.rooms.push(room);
-    } else {
-      map.set(key, {
-        facultyId: room.invigilatorId ?? null,
-        fallbackName: room.invigilatorName ?? 'Faculty Member',
-        fallbackEmail: room.invigilatorEmail ?? null,
-        rooms: [room]
-      });
+    const roomInvs = getRoomInvigilatorsFromSnapshot(room);
+    for (const inv of roomInvs) {
+      const key = inv.facultyId || inv.email;
+      if (!key) continue;
+      const coInvigilators = roomInvs
+        .filter((other) => (other.facultyId || other.email) !== key)
+        .map((other) => other.name);
+
+      const assignment: InvigilatorRoomAssignment = {
+        room,
+        role: inv.role,
+        coInvigilators
+      };
+
+      const existing = map.get(key);
+      if (existing) {
+        existing.rooms.push(room);
+        existing.assignments.push(assignment);
+      } else {
+        map.set(key, {
+          facultyId: inv.facultyId || null,
+          fallbackName: inv.name || 'Faculty Member',
+          fallbackEmail: inv.email ?? null,
+          rooms: [room],
+          assignments: [assignment]
+        });
+      }
     }
   }
   return map;
 }
 
-function roomSetSignature(rooms: RoomSnapshotEntry[]): string {
-  return rooms
-    .map((r) => `${r.roomId}:${r.name}:${r.building}:${r.floor}`)
+function assignmentSetSignature(assignments: InvigilatorRoomAssignment[]): string {
+  return assignments
+    .map(
+      (a) =>
+        `${a.room.roomId}:${a.room.name}:${a.room.building}:${a.room.floor}:${a.role}:${a.coInvigilators.slice().sort().join(',')}`
+    )
     .sort()
     .join('|');
 }
@@ -543,7 +632,13 @@ export async function dispatchPublishNotifications(params: {
 
   let previousByInv = new Map<
     string,
-    { facultyId: string | null; fallbackName: string; fallbackEmail: string | null; rooms: RoomSnapshotEntry[] }
+    {
+      facultyId: string | null;
+      fallbackName: string;
+      fallbackEmail: string | null;
+      rooms: RoomSnapshotEntry[];
+      assignments: InvigilatorRoomAssignment[];
+    }
   >();
   if (params.replacesVersion !== null) {
     const prevPlan = await prisma.seatingPlan.findFirst({
@@ -581,9 +676,9 @@ export async function dispatchPublishNotifications(params: {
     if (
       params.replacesVersion !== null &&
       prevEntry &&
-      roomSetSignature(prevEntry.rooms) === roomSetSignature(entry.rooms)
+      assignmentSetSignature(prevEntry.assignments) === assignmentSetSignature(entry.assignments)
     ) {
-      // Unchanged assignment on re-publish — skip redundant notification
+      // Unchanged assignment (same room, role, and co-invigilators) on re-publish — skip
       continue;
     }
 
@@ -602,7 +697,8 @@ export async function dispatchPublishNotifications(params: {
       endTime: plan.exam.endTime,
       version: params.version,
       replacesVersion: params.replacesVersion,
-      rooms: entry.rooms
+      rooms: entry.rooms,
+      assignments: entry.assignments
     });
 
     const roleTag = `INVIGILATOR:${entry.rooms.map((r) => r.name).join(',')}`;

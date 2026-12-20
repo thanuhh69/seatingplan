@@ -50,6 +50,9 @@ describe('Phase 8 Email Notifications (HOD branch PDF, Invigilator room-only, Re
     const invigilator = await prisma.faculty.findFirstOrThrow({
       where: { email: 'anjali.cse@smartseat.edu' }
     });
+    const coInvigilator = await prisma.faculty.findFirstOrThrow({
+      where: { isActive: true, id: { not: invigilator.id }, role: 'INVIGILATOR' }
+    });
 
     const examRes = await app.inject({
       method: 'POST',
@@ -81,7 +84,15 @@ describe('Phase 8 Email Notifications (HOD branch PDF, Invigilator room-only, Re
       url: `/api/exams/${examId}/rooms`,
       headers: { authorization: `Bearer ${examCellToken}` },
       payload: {
-        rooms: [{ roomId: a101.id, invigilatorId: invigilator.id }],
+        rooms: [
+          {
+            roomId: a101.id,
+            invigilators: [
+              { facultyId: invigilator.id, slotNo: 1 },
+              { facultyId: coInvigilator.id, slotNo: 2 }
+            ]
+          }
+        ],
         priority: {
           floorOrder: 'GROUND_UP',
           benchDirection: 'FRONT_TO_BACK',
@@ -121,12 +132,12 @@ describe('Phase 8 Email Notifications (HOD branch PDF, Invigilator room-only, Re
       payload: { confirmed: true }
     });
 
-    // HOD CSE got email with CSE PDF attachment (no ECE/MECH HOD emailed)
-    expect(sentEmails).toHaveLength(1);
-    expect(sentEmails[0].to).toBe('hod.cse@smartseat.edu');
-    expect(sentEmails[0].text).toContain('CSE');
-    expect(sentEmails[0].attachments?.length).toBe(1);
-    expect(sentEmails[0].attachments?.[0].filename).toMatch(/CSE-seating-v1\.pdf/);
+    // HOD CSE got email with CSE PDF attachment (no ECE/MECH HOD emailed) + co-invigilator got email (Anjali simulated SMTP fail)
+    const hodEmail = sentEmails.find((e) => e.to === 'hod.cse@smartseat.edu');
+    expect(hodEmail).toBeTruthy();
+    expect(hodEmail!.text).toContain('CSE');
+    expect(hodEmail!.attachments?.length).toBe(1);
+    expect(hodEmail!.attachments?.[0].filename).toMatch(/CSE-seating-v1\.pdf/);
 
     // Check notification logs: 1 SENT (HOD), 1 FAILED (Invigilator)
     const logRes = await app.inject({

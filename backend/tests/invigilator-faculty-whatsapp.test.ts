@@ -162,6 +162,15 @@ describe('Invigilator Uniqueness, Email+WhatsApp Publish, and Faculty Import/Edi
 
     const inv1 = await prisma.faculty.findFirstOrThrow({ where: { employeeId: 'TESTEMP01' } });
     const inv2 = await prisma.faculty.findFirstOrThrow({ where: { employeeId: 'TESTEMP02' } });
+    const extraInvigs = await prisma.faculty.findMany({
+      where: {
+        isActive: true,
+        role: 'INVIGILATOR',
+        id: { notIn: [inv1.id, inv2.id] }
+      },
+      take: 2,
+      select: { id: true }
+    });
 
     // Create Exam 1 on 2026-12-28 FN
     const exam1Res = await app.inject({
@@ -212,15 +221,27 @@ describe('Invigilator Uniqueness, Email+WhatsApp Publish, and Faculty Import/Edi
     expect(dupRes.statusCode).toBe(409);
     expect(dupRes.json().error).toBe('InvigilatorConflict');
 
-    // Valid assignment: inv1 -> A-101, inv2 -> A-102
+    // Valid assignment: A-101 gets inv1 + extra[0]; A-102 (empty room or 2nd room) gets inv2 + extra[1]
     const okRoomsRes = await app.inject({
       method: 'PUT',
       url: `/api/exams/${exam1Id}/rooms`,
       headers: { authorization: `Bearer ${examCellToken}` },
       payload: {
         rooms: [
-          { roomId: a101.id, invigilatorId: inv1.id },
-          { roomId: a102.id, invigilatorId: inv2.id }
+          {
+            roomId: a101.id,
+            invigilators: [
+              { facultyId: inv1.id, slotNo: 1 },
+              ...(extraInvigs[0] ? [{ facultyId: extraInvigs[0].id, slotNo: 2 }] : [])
+            ]
+          },
+          {
+            roomId: a102.id,
+            invigilators: [
+              { facultyId: inv2.id, slotNo: 1 },
+              ...(extraInvigs[1] ? [{ facultyId: extraInvigs[1].id, slotNo: 2 }] : [])
+            ]
+          }
         ],
         priority: {
           floorOrder: 'GROUND_UP',
@@ -332,7 +353,7 @@ describe('Invigilator Uniqueness, Email+WhatsApp Publish, and Faculty Import/Edi
     expect(delBlocked.statusCode).toBe(409);
     expect(delBlocked.json().error).toBe('FacultyAssignedInPublishedPlan');
 
-    // Re-publish Plan 2 after removing inv2 (leaving only inv1 on A-101, unassigned on A-102):
+    // Re-publish Plan 2 after removing inv2 (leaving inv1 + extra[0] on A-101, unassigned on empty A-102):
     // inv1 did NOT change -> NOT re-notified; inv2 was REMOVED -> gets cancellation Email + WhatsApp
     await app.inject({
       method: 'PUT',
@@ -340,8 +361,14 @@ describe('Invigilator Uniqueness, Email+WhatsApp Publish, and Faculty Import/Edi
       headers: { authorization: `Bearer ${examCellToken}` },
       payload: {
         rooms: [
-          { roomId: a101.id, invigilatorId: inv1.id },
-          { roomId: a102.id, invigilatorId: null }
+          {
+            roomId: a101.id,
+            invigilators: [
+              { facultyId: inv1.id, slotNo: 1 },
+              ...(extraInvigs[0] ? [{ facultyId: extraInvigs[0].id, slotNo: 2 }] : [])
+            ]
+          },
+          { roomId: a102.id, invigilators: [] }
         ],
         priority: {
           floorOrder: 'GROUND_UP',

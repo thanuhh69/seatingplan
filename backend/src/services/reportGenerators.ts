@@ -16,6 +16,17 @@ function collectPdf(render: (doc: PDFKit.PDFDocument) => void, layout: 'portrait
   });
 }
 
+function formatRoomInvigilatorsLabel(room: RoomSnapshotEntry): string {
+  if (room.invigilators && room.invigilators.length > 0) {
+    return room.invigilators
+      .slice()
+      .sort((a, b) => a.slotNo - b.slotNo)
+      .map((i) => `${i.name}${i.role === 'CHIEF_INVIGILATOR' ? ' (Chief)' : ''}`)
+      .join(', ');
+  }
+  return room.invigilatorName ?? '______________________';
+}
+
 function drawReportHeader(doc: PDFKit.PDFDocument, bundle: PlanReportBundle, title: string): void {
   doc.font('Helvetica-Bold').fontSize(14).fillColor('#0f172a').text('SMARTSEAT — EXAMINATION CELL', { align: 'center' });
   doc.fontSize(11).text(title, { align: 'center' });
@@ -168,7 +179,7 @@ export async function generateAttendanceSheetsPdf(bundle: PlanReportBundle): Pro
         .font('Helvetica')
         .fontSize(9)
         .fillColor('#334155')
-        .text(`Invigilator: ${room.invigilatorName ?? '______________________'}`);
+        .text(`Invigilators: ${formatRoomInvigilatorsLabel(room)}`);
       doc.moveDown(0.5);
 
       const students = (byRoom.get(room.roomId) ?? []).sort((a, b) =>
@@ -218,6 +229,12 @@ function renderRoomBenchGridPage(
     bundle,
     `CLASSROOM SEATING LAYOUT — ${room.name} (${room.building}, Floor ${room.floor})`
   );
+  doc
+    .font('Helvetica')
+    .fontSize(8.5)
+    .fillColor('#334155')
+    .text(`Invigilators: ${formatRoomInvigilatorsLabel(room)}`);
+  doc.moveDown(0.25);
 
   const allocByBench = new Map<string, ReportStudentAllocation[]>();
   for (const a of roomAllocs) {

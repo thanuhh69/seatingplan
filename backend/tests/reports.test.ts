@@ -58,7 +58,7 @@ describe('Phase 7 Reports (PDF, Excel, Bulk ZIP) & Faculty Permissions', () => {
         academicYearId: year.id,
         name: 'Phase 7 Reports Verification Exam',
         type: 'MID1',
-        date: '2026-12-22',
+        date: '2027-01-15',
         session: 'FN',
         startTime: '09:30',
         endTime: '11:30',

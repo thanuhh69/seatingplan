@@ -81,12 +81,23 @@ describe('Phase 6 Approve, Publish, Versions, Snapshots & Audit Log', () => {
     expect(examRes.statusCode).toBe(201);
     examId = examRes.json().exam.id;
 
+    const activeInvigs = await prisma.faculty.findMany({
+      where: { isActive: true, role: 'INVIGILATOR' },
+      take: 2,
+      select: { id: true }
+    });
+
     await app.inject({
       method: 'PUT',
       url: `/api/exams/${examId}/rooms`,
       headers: { authorization: `Bearer ${examCellToken}` },
       payload: {
-        rooms: [{ roomId: a101.id }],
+        rooms: [
+          {
+            roomId: a101.id,
+            invigilators: activeInvigs.map((f, idx) => ({ facultyId: f.id, slotNo: idx + 1 }))
+          }
+        ],
         priority: {
           floorOrder: 'GROUND_UP',
           benchDirection: 'FRONT_TO_BACK',

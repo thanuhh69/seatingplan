@@ -21,6 +21,22 @@ import {
   type ValidatorRoom
 } from '../domain/seatingValidator.js';
 
+import {
+  calculateRequiredInvigilators,
+  computeActualRoomDensities,
+  getInvigilatorSlotRole,
+  type InvigilatorRoleType
+} from '../config/invigilatorConfig.js';
+
+export interface RoomInvigilatorSnapshot {
+  facultyId: string;
+  name: string;
+  email: string | null;
+  phone: string | null;
+  slotNo: number;
+  role: InvigilatorRoleType;
+}
+
 export interface RoomSnapshotEntry {
   roomId: string;
   name: string;
@@ -36,6 +52,10 @@ export interface RoomSnapshotEntry {
   invigilatorId: string | null;
   invigilatorName: string | null;
   invigilatorEmail: string | null;
+  invigilators?: RoomInvigilatorSnapshot[];
+  seatedCount?: number;
+  actualMaxPerBench?: number;
+  requiredInvigilators?: number;
 }
 
 const generatePlanBodySchema = z.object({
@@ -200,7 +220,13 @@ export async function planGenerationRoutes(app: FastifyInstance): Promise<void> 
           rooms: {
             include: {
               room: true,
-              invigilator: { select: { id: true, name: true, email: true } }
+              invigilator: { select: { id: true, name: true, email: true, phone: true } },
+              invigilators: {
+                orderBy: { slotNo: 'asc' },
+                include: {
+                  faculty: { select: { id: true, name: true, email: true, phone: true } }
+                }
+              }
             },
             orderBy: { priorityOrder: 'asc' }
           }
@@ -351,22 +377,70 @@ export async function planGenerationRoutes(app: FastifyInstance): Promise<void> 
         allocations: engineResult.allocations
       });
 
-      const roomSnapshot: RoomSnapshotEntry[] = exam.rooms.map((er) => ({
-        roomId: er.room.id,
-        name: er.room.name,
-        building: er.room.building,
-        floor: er.room.floor,
-        type: er.room.type,
-        numColumns: er.room.numColumns,
-        benchesPerColumn: er.room.benchesPerColumn,
-        studentsPerBench: er.room.studentsPerBench,
-        totalBenches: er.room.totalBenches,
-        capacity: er.room.capacity,
-        priorityOrder: er.priorityOrder,
-        invigilatorId: er.invigilatorId,
-        invigilatorName: er.invigilator?.name ?? null,
-        invigilatorEmail: er.invigilator?.email ?? null
-      }));
+      const actualDensities = computeActualRoomDensities(engineResult.allocations);
+
+      const roomSnapshot: RoomSnapshotEntry[] = exam.rooms.map((er) => {
+        const density = actualDensities.get(er.room.id) ?? { seatedCount: 0, maxPerBench: 0 };
+        const effectivePerBench =
+          er.room.type === 'DRAWING_HALL'
+            ? 1
+            : exam.subjectMode === 'SAME_SUBJECT'
+            ? Math.min(er.room.studentsPerBench, 2)
+            : Math.min(er.room.studentsPerBench, 3);
+
+        const req = calculateRequiredInvigilators({
+          roomType: er.room.type,
+          actualMaxPerBench: density.maxPerBench,
+          seatedCount: density.seatedCount,
+          effectivePerBench
+        });
+
+        const invList: RoomInvigilatorSnapshot[] =
+          er.invigilators.length > 0
+            ? er.invigilators.map((inv) => ({
+                facultyId: inv.faculty.id,
+                name: inv.faculty.name,
+                email: inv.faculty.email,
+                phone: inv.faculty.phone,
+                slotNo: inv.slotNo,
+                role: inv.role
+              }))
+            : er.invigilator
+            ? [
+                {
+                  facultyId: er.invigilator.id,
+                  name: er.invigilator.name,
+                  email: er.invigilator.email,
+                  phone: er.invigilator.phone,
+                  slotNo: 1,
+                  role: getInvigilatorSlotRole(1)
+                }
+              ]
+            : [];
+
+        const primary = invList[0] ?? null;
+
+        return {
+          roomId: er.room.id,
+          name: er.room.name,
+          building: er.room.building,
+          floor: er.room.floor,
+          type: er.room.type,
+          numColumns: er.room.numColumns,
+          benchesPerColumn: er.room.benchesPerColumn,
+          studentsPerBench: er.room.studentsPerBench,
+          totalBenches: er.room.totalBenches,
+          capacity: er.room.capacity,
+          priorityOrder: er.priorityOrder,
+          invigilatorId: primary?.facultyId ?? null,
+          invigilatorName: primary?.name ?? null,
+          invigilatorEmail: primary?.email ?? null,
+          invigilators: invList,
+          seatedCount: density.seatedCount,
+          actualMaxPerBench: density.maxPerBench,
+          requiredInvigilators: req.required
+        };
+      });
 
       // 3. Single transactional bulk write — never modifies previous versions!
       const nextVersion = (latestPlan?.version ?? 0) + 1;

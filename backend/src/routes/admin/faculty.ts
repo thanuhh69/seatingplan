@@ -239,6 +239,40 @@ export async function facultyRoutes(app: FastifyInstance): Promise<void> {
         return reply.code(404).send({ error: 'NotFound', message: 'Faculty member not found' });
       }
 
+      // Block deactivating a faculty member who is assigned in any PUBLISHED seating plan
+      if (body.isActive === false && existing.isActive) {
+        const [publishedSlot, publishedLegacy] = await Promise.all([
+          prisma.examRoomInvigilator.findFirst({
+            where: {
+              facultyId: id,
+              exam: { plans: { some: { status: 'PUBLISHED' } } }
+            },
+            include: {
+              exam: { select: { name: true } },
+              examRoom: { include: { room: { select: { name: true } } } }
+            }
+          }),
+          prisma.examRoom.findFirst({
+            where: {
+              invigilatorId: id,
+              exam: { plans: { some: { status: 'PUBLISHED' } } }
+            },
+            include: {
+              exam: { select: { name: true } },
+              room: { select: { name: true } }
+            }
+          })
+        ]);
+        if (publishedSlot || publishedLegacy) {
+          const examName = publishedSlot?.exam.name ?? publishedLegacy!.exam.name;
+          const roomName = publishedSlot?.examRoom.room.name ?? publishedLegacy!.room.name;
+          return reply.code(409).send({
+            error: 'FacultyAssignedInPublishedPlan',
+            message: `Cannot deactivate ${existing.name}: currently assigned as invigilator for room ${roomName} in published exam "${examName}". Reassign the room first.`
+          });
+        }
+      }
+
       let normalizedPhone: string | null | undefined = undefined;
       if (body.phone !== undefined) {
         const phoneCheck = normalizeE164Phone(body.phone);
@@ -352,21 +386,35 @@ export async function facultyRoutes(app: FastifyInstance): Promise<void> {
       }
 
       // Block deletion if this faculty member is assigned as invigilator in any published exam plan
-      const publishedAssignment = await prisma.examRoom.findFirst({
-        where: {
-          invigilatorId: id,
-          exam: { plans: { some: { status: 'PUBLISHED' } } }
-        },
-        include: {
-          exam: { select: { name: true } },
-          room: { select: { name: true } }
-        }
-      });
+      const [publishedSlot, publishedAssignment] = await Promise.all([
+        prisma.examRoomInvigilator.findFirst({
+          where: {
+            facultyId: id,
+            exam: { plans: { some: { status: 'PUBLISHED' } } }
+          },
+          include: {
+            exam: { select: { name: true } },
+            examRoom: { include: { room: { select: { name: true } } } }
+          }
+        }),
+        prisma.examRoom.findFirst({
+          where: {
+            invigilatorId: id,
+            exam: { plans: { some: { status: 'PUBLISHED' } } }
+          },
+          include: {
+            exam: { select: { name: true } },
+            room: { select: { name: true } }
+          }
+        })
+      ]);
 
-      if (publishedAssignment) {
+      if (publishedSlot || publishedAssignment) {
+        const examName = publishedSlot?.exam.name ?? publishedAssignment!.exam.name;
+        const roomName = publishedSlot?.examRoom.room.name ?? publishedAssignment!.room.name;
         return reply.code(409).send({
           error: 'FacultyAssignedInPublishedPlan',
-          message: `Cannot delete ${existing.name}: currently assigned as invigilator for room ${publishedAssignment.room.name} in published exam "${publishedAssignment.exam.name}". Deactivate the faculty member instead.`
+          message: `Cannot delete ${existing.name}: currently assigned as invigilator for room ${roomName} in published exam "${examName}". Reassign the room first.`
         });
       }
 

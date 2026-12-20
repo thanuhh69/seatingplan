@@ -63,6 +63,11 @@ enum NotificationChannel {
   WHATSAPP
 }
 
+enum InvigilatorSlotRole {
+  CHIEF_INVIGILATOR
+  INVIGILATOR
+}
+
 model AcademicYear {
   id        String   @id @default(cuid())
   name      String   @unique
@@ -231,11 +236,12 @@ model Faculty {
   createdAt   DateTime    @default(now()) @map("created_at")
   updatedAt   DateTime    @updatedAt @map("updated_at")
 
-  branch           Branch?                  @relation(fields: [branchId], references: [id], onDelete: SetNull)
-  user             User?                    @relation(fields: [userId], references: [id], onDelete: SetNull)
-  examRooms        ExamRoom[]
-  reportPermission FacultyReportPermission?
-  notifications    NotificationLog[]
+  branch               Branch?                  @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  user                 User?                    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  examRooms            ExamRoom[]
+  invigilatorAssignments ExamRoomInvigilator[]
+  reportPermission     FacultyReportPermission?
+  notifications        NotificationLog[]
 
   @@index([branchId])
   @@index([department])
@@ -274,12 +280,13 @@ model Exam {
   createdAt      DateTime    @default(now()) @map("created_at")
   updatedAt      DateTime    @updatedAt @map("updated_at")
 
-  academicYear  AcademicYear      @relation(fields: [academicYearId], references: [id], onDelete: Restrict)
-  createdBy     User?             @relation("ExamCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
-  groups        ExamGroup[]
-  rooms         ExamRoom[]
-  plans         SeatingPlan[]
-  notifications NotificationLog[]
+  academicYear       AcademicYear          @relation(fields: [academicYearId], references: [id], onDelete: Restrict)
+  createdBy          User?                 @relation("ExamCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  groups             ExamGroup[]
+  rooms              ExamRoom[]
+  roomInvigilators   ExamRoomInvigilator[]
+  plans              SeatingPlan[]
+  notifications      NotificationLog[]
 
   @@index([academicYearId])
   @@index([date, session])
@@ -328,9 +335,10 @@ model ExamRoom {
   invigilatorId String?  @map("invigilator_id")
   createdAt     DateTime @default(now()) @map("created_at")
 
-  exam        Exam      @relation(fields: [examId], references: [id], onDelete: Cascade)
-  room        Classroom @relation(fields: [roomId], references: [id], onDelete: Restrict)
-  invigilator Faculty?  @relation(fields: [invigilatorId], references: [id], onDelete: SetNull)
+  exam         Exam                  @relation(fields: [examId], references: [id], onDelete: Cascade)
+  room         Classroom             @relation(fields: [roomId], references: [id], onDelete: Restrict)
+  invigilator  Faculty?              @relation(fields: [invigilatorId], references: [id], onDelete: SetNull)
+  invigilators ExamRoomInvigilator[]
 
   @@unique([examId, roomId])
   @@index([examId])
@@ -338,6 +346,27 @@ model ExamRoom {
   @@index([invigilatorId])
   @@index([examId, priorityOrder])
   @@map("exam_room")
+}
+
+model ExamRoomInvigilator {
+  id         String              @id @default(cuid())
+  examId     String              @map("exam_id")
+  examRoomId String              @map("exam_room_id")
+  facultyId  String              @map("faculty_id")
+  slotNo     Int                 @map("slot_no")
+  role       InvigilatorSlotRole @default(INVIGILATOR)
+  createdAt  DateTime            @default(now()) @map("created_at")
+
+  exam     Exam     @relation(fields: [examId], references: [id], onDelete: Cascade)
+  examRoom ExamRoom @relation(fields: [examRoomId], references: [id], onDelete: Cascade)
+  faculty  Faculty  @relation(fields: [facultyId], references: [id], onDelete: Restrict)
+
+  @@unique([examId, facultyId])
+  @@unique([examRoomId, slotNo])
+  @@index([examId])
+  @@index([examRoomId])
+  @@index([facultyId])
+  @@map("exam_room_invigilator")
 }
 
 model SeatingPlan {
