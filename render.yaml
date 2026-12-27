@@ -1,0 +1,38 @@
+databases:
+  - name: smartseat-db
+    databaseName: smartseat
+    user: smartseat
+    plan: free
+
+services:
+  - type: web
+    name: smartseat-backend
+    runtime: node
+    plan: free
+    rootDir: backend
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm run start:render
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: DATABASE_URL
+        fromDatabase:
+          name: smartseat-db
+          property: connectionString
+      - key: JWT_SECRET
+        generateValue: true
+      - key: JWT_EXPIRES_IN
+        value: 8h
+      - key: BCRYPT_ROUNDS
+        value: "10"
+      - key: CORS_ORIGIN
+        sync: false
+      - key: COLLEGE_NAME
+        value: SmartSeat College of Engineering
+      - key: WHATSAPP_PROVIDER
+        value: console
+      - key: AUTO_SEED_IF_EMPTY
+        value: "true"

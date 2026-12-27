@@ -29,7 +29,9 @@ export function buildApp(): FastifyInstance {
   });
 
   app.register(cors, {
-    origin: env.CORS_ORIGIN.split(',').map((s) => s.trim()),
+    origin: env.CORS_ORIGIN.split(',')
+      .map((s) => s.trim().replace(/\/+$/, ''))
+      .filter(Boolean),
     credentials: true
   });
 

@@ -1,9 +1,21 @@
 import { getEnv } from './config/env.js';
 import { buildApp } from './app.js';
-import { disconnectPrisma } from './db/prisma.js';
+import { disconnectPrisma, getPrisma } from './db/prisma.js';
+import { seedDatabase } from '../prisma/seed.js';
 
 async function main(): Promise<void> {
   const env = getEnv();
+
+  if (process.env.AUTO_SEED_IF_EMPTY === 'true') {
+    const prisma = getPrisma();
+    const userCount = await prisma.user.count();
+    if (userCount === 0) {
+      console.log('Empty database detected with AUTO_SEED_IF_EMPTY=true; running initial seed...');
+      const summary = await seedDatabase(prisma);
+      console.log('Initial seed completed:', summary);
+    }
+  }
+
   const app = buildApp();
 
   const shutdown = async (signal: string) => {
